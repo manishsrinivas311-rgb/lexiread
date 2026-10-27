@@ -21,3 +21,15 @@
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# environment variables
+backend/.env
+.env
+
+# Backend
+backend/__pycache__/
+backend/venv/
+backend/lexiread.db
+backend/.jwt_secret
+__pycache__/
+*.pyc
