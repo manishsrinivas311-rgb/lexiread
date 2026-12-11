@@ -33,3 +33,8 @@ backend/lexiread.db
 backend/.jwt_secret
 __pycache__/
 *.pyc
+
+# not source code
+*.zip
+demo-files/
+APP_JS_REFERENCE.md

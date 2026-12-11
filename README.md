@@ -1,70 +1,90 @@
-# Getting Started with Create React App
+# LexiRead — An LLM-Based Reading Assistant for Students with Dyslexia
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+COMP702 M.Sc. Project — Manish Srinivas (201947652) — Supervisor: Phil Jimmieson
 
-## Available Scripts
+LexiRead is a web application that simplifies text to a chosen reading level using large language
+models (via OpenRouter), checks the result with the Flesch Reading Ease formula, reads text aloud
+with in-browser text-to-speech (Kokoro), and offers dyslexia-friendly display settings.
 
-In the project directory, you can run:
+## Project structure
 
-### `npm start`
+```
+lexiread/
+├── backend/
+│   ├── main.py            # FastAPI backend (all API endpoints, LLM calls, database)
+│   ├── requirements.txt   # Python dependencies
+│   └── .env.example       # Template for the API key file
+├── public/                # Static files (index.html loads the OpenDyslexic font)
+├── src/
+│   ├── App.js             # Main React component (reader, state, TTS)
+│   ├── components/        # Reusable UI components
+│   ├── pages/             # Login, Library and Settings pages
+│   ├── services/api.js    # Account and data API calls
+│   ├── constants/         # Reading levels and colour themes
+│   └── utils/             # Helper functions
+├── package.json           # Frontend dependencies and scripts
+└── README.md
+```
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in your browser.
+## Requirements
 
-The page will reload when you make changes.\
-You may also see any lint errors in the console.
+- Python 3.9 or later
+- Node.js 18 or later (with npm)
+- An internet connection (for the language models and to download the speech model once)
+- An OpenRouter API key (free) from https://openrouter.ai/keys
 
-### `npm test`
+## 1. Backend setup (FastAPI, port 8000)
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
+```bash
+cd lexiread/backend
+python3 -m venv venv
+source venv/bin/activate            # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+```
 
-### `npm run build`
+Create the API key file by copying the template and adding your key:
 
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
+```bash
+cp .env.example .env
+# then edit .env so it contains:  OPENROUTER_API_KEY=your_key_here
+```
 
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
+Start the backend:
 
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
+```bash
+uvicorn main:app --reload --port 8000
+```
 
-### `npm run eject`
+Check it is running by opening http://localhost:8000/health — it should show `{"status":"ok"}`.
+Interactive API documentation is available at http://localhost:8000/docs.
 
-**Note: this is a one-way operation. Once you `eject`, you can't go back!**
+The SQLite database (`lexiread.db`) and the token-signing secret (`.jwt_secret`) are created
+automatically the first time the backend starts.
 
-If you aren't satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
+## 2. Frontend setup (React, port 3000)
 
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you're on your own.
+In a second terminal:
 
-You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
+```bash
+cd lexiread
+npm install
+npm start
+```
 
-## Learn More
+The app opens at http://localhost:3000. Keep both terminals running.
 
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
+## 3. Using the app
 
-To learn React, check out the [React documentation](https://reactjs.org/).
+1. Create an account (any email address and a password of at least 6 characters).
+2. Paste text or upload a PDF/Word file, choose a reading level, and click **Simplify Text**.
+3. Use the speaker button to hear the text (the speech model, about 90 MB, downloads on first use
+   and is then cached by the browser).
+4. Open **Settings** to change the font (OpenDyslexic), size, spacing, background colour and theme.
 
-### Code Splitting
+## Notes
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)
-
-### Analyzing the Bundle Size
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size](https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size)
-
-### Making a Progressive Web App
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app](https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app)
-
-### Advanced Configuration
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/advanced-configuration](https://facebook.github.io/create-react-app/docs/advanced-configuration)
-
-### Deployment
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/deployment](https://facebook.github.io/create-react-app/docs/deployment)
-
-### `npm run build` fails to minify
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify](https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify)
+- The language models are free-tier models on OpenRouter (Google Gemma 4 with Nvidia Nemotron as a
+  fallback). Free models can occasionally be slow; the backend automatically tries a second model
+  after 5 seconds.
+- If no API key is set or all models fail, the app still returns a basic offline simplification.
+- The API key is read only by the backend and is never sent to the browser.

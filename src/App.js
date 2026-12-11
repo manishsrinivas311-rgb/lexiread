@@ -1,48 +1,34 @@
-// ============================================================================
 // LexiRead — AI-Powered Reading Assistant for Dyslexic Students
-// ============================================================================
-// This is the main React frontend file. It contains ALL the UI components
-// and logic for the app in a single file (App.js).
-//
-// KEY FEATURES:
-//   - Text simplification (full-text and sentence-level)
-//   - Kokoro TTS (text-to-speech via WebAssembly, runs in browser)
-//   - Lexi AI Voice Companion (guides users with spoken messages)
-//   - Reading Ruler (highlights one line at a time)
-//   - Mind Map (visual concept maps)
-//   - Quiz Generator (comprehension questions)
-//   - Word Bank (save difficult words with definitions)
-//   - Multi-Level Simplification (mild/moderate/maximum)
-//   - Chunked Reading (breaks text into small pieces)
-//   - BDA Style Controls (dyslexia-friendly background colors)
-//   - Onboarding Wizard (first-time user setup)
-//   - Session History (saved in browser localStorage)
-//   - OpenDyslexic Font toggle
-//   - File Upload (PDF, DOCX, TXT, Markdown)
-//
-// ARCHITECTURE:
-//   Frontend: React with inline styles (no CSS framework)
-//   Backend:  FastAPI server at localhost:8000 (see backend/main.py)
-//   AI:       OpenRouter API with free LLM models
-//   TTS:      Kokoro (WASM, in-browser) + Web Speech API (for Lexi)
-// ============================================================================
 
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import { KokoroTTS } from "kokoro-js";
 
-// ── KOKORO TTS ENGINE (SINGLETON) ──────────────────────────────────────────
-// Kokoro is a neural text-to-speech engine that runs entirely in the browser
-// using WebAssembly. We load it ONCE and reuse it for all "Read Aloud" calls.
-// This is different from Lexi's voice which uses the simpler Web Speech API.
-let kokoroInstance = null;    // Holds the loaded Kokoro TTS engine
-let kokoroLoading = false;    // True while the engine is downloading/initialising
-let kokoroLoadPromise = null; // Shared promise so multiple callers wait for the same load
+// Constants
+import { READING_LEVELS, THEMES, READING_PROBLEMS, TUTORIAL_STEPS, ONBOARDING_STEPS } from "./constants";
 
-/**
- * getKokoro() — Returns the Kokoro TTS engine, loading it if needed.
- * Uses a singleton pattern: first call downloads the model (~82MB),
- * subsequent calls return the cached instance instantly.
- */
+// Services
+import * as api from "./services/api";
+
+// Utils
+import { splitIntoChunks, estimateMs, recordSample, formatSeconds, highlightConcepts, getAutoConfig, splitForBulkSimplify, stripMarkdown } from "./utils";
+
+// Pages (route-level views)
+import LoginPage from "./pages/LoginPage";
+import SettingsView from "./pages/SettingsView";
+import LibraryView from "./pages/LibraryView";
+
+// Components (reusable UI pieces)
+import OnboardingWizard from "./components/OnboardingWizard";
+import TutorialOverlay from "./components/TutorialOverlay";
+import QuizOverlay from "./components/QuizOverlay";
+import MindMapView from "./components/MindMapView";
+import SentencePopup from "./components/SentencePopup";
+import BottomToolbar from "./components/BottomToolbar";
+
+let kokoroInstance = null;
+let kokoroLoading = false;
+let kokoroLoadPromise = null;
+
 async function getKokoro() {
   if (kokoroInstance) return kokoroInstance;
   if (kokoroLoadPromise) return kokoroLoadPromise;
@@ -63,324 +49,145 @@ async function getKokoro() {
   return kokoroLoadPromise;
 }
 
-// ── CONSTANTS ──────────────────────────────────────────────────────────────
-
-// Reading levels — these match the backend's READING_LEVELS dictionary.
-// Each level maps to a Flesch-Kincaid readability score range.
-// Grade 5 = simplest (short words, short sentences), College = most complex.
-const READING_LEVELS = [
-  { value: "grade5", label: "Very Easy (Grade 5)" },
-  { value: "grade6", label: "Easy (Grade 6)" },
-  { value: "grade7", label: "Fairly Easy (Grade 7)" },
-  { value: "grade8", label: "Standard (Grade 8-9)" },
-  { value: "grade10", label: "Fairly Difficult (Grade 10-12)" },
-  { value: "college", label: "Difficult (College)" },
-];
-
-// Colour themes — dyslexia-friendly backgrounds reduce visual stress.
-// Each theme sets: background colour, text colour, and card colour.
-// "Dark" mode is included for night reading / reduced eye strain.
-const THEMES = [
-  { name: "Cream", bg: "#FDF6E3", text: "#3D3200", card: "#FFFDF5" },
-  { name: "Soft Blue", bg: "#E8F0FE", text: "#1A3A4A", card: "#F0F6FF" },
-  { name: "Mint", bg: "#E8F5E9", text: "#1B3A1B", card: "#F1F8F1" },
-  { name: "Peach", bg: "#FFF0E5", text: "#3D2200", card: "#FFF7F0" },
-  { name: "Lavender", bg: "#F3E8FF", text: "#3B1F6E", card: "#FAF5FF" },
-  { name: "Dark", bg: "#1E1E2E", text: "#E0E0E0", card: "#2A2A3C" },
-];
-
-// Onboarding reading-problem options — presented during first-time setup.
-// User selections auto-configure accessibility features (e.g. ticking
-// "I lose my place" turns on the Reading Ruler automatically).
-const READING_PROBLEMS = [
-  { id: "losing_place", label: "I lose my place while reading" },
-  { id: "long_words", label: "Long words are hard to read" },
-  { id: "too_much_text", label: "Too much text overwhelms me" },
-  { id: "remembering", label: "I forget what I just read" },
-  { id: "understanding", label: "I don't understand hard words" },
-];
-
-// ============================================================================
-// MAIN APP COMPONENT
-// ============================================================================
-// This is the single React component that renders the entire LexiRead app.
-// All state variables are defined here using React's useState hook.
-// ============================================================================
+// Constants imported from ./constants
 
 function App() {
 
-  // ── AUTHENTICATION STATE (login/register system) ───────────────────────
-  const [authToken, setAuthToken] = useState(localStorage.getItem("lexiread_token") || null); // JWT token from login
+  const [authToken, setAuthToken] = useState(localStorage.getItem("lexiread_token") || null);
   const [authUser, setAuthUser] = useState(() => {
-    // Try to restore the logged-in user from localStorage
     try {
       const saved = localStorage.getItem("lexiread_user");
       return saved ? JSON.parse(saved) : null;
     } catch { return null; }
   });
-  const [authView, setAuthView] = useState("login");    // "login" or "register" — which auth form to show
-  const [authLoading, setAuthLoading] = useState(false); // True while login/register is in progress
-  const [authError, setAuthError] = useState("");        // Error message from login/register
+  const [authView, setAuthView] = useState("login");
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState("");
 
-  // ── CORE STATE (text input, simplification result, loading) ─────────────
-  const [inputText, setInputText] = useState("");       // The original text the user pastes or uploads
-  const [result, setResult] = useState(null);           // The simplification result from the backend
-  const [loading, setLoading] = useState(false);        // True while waiting for simplification
-  const [speaking, setSpeaking] = useState(false);      // True while Kokoro TTS is playing audio
-  const [ttsLoading, setTtsLoading] = useState(false);  // True while Kokoro model is loading
-  const currentAudioRef = useRef(null);                 // Reference to the currently playing audio element
-  const [targetLevel, setTargetLevel] = useState("grade6"); // Selected reading level for simplification
+  const [inputText, setInputText] = useState("");
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [ttsLoading, setTtsLoading] = useState(false);
+  const currentAudioRef = useRef(null);
+  const [targetLevel, setTargetLevel] = useState("grade6");
 
-  // ── SIMPLIFY TIMER (shows elapsed time and ETA during simplification) ───
-  const [elapsedMs, setElapsedMs] = useState(0);        // Milliseconds since simplify started
-  const [lastDurationMs, setLastDurationMs] = useState(null); // How long the last simplify took
-  const [etaMs, setEtaMs] = useState(0);                // Estimated time for current simplify
-  const timerRef = useRef(null);                        // setInterval reference for the timer
-  const startTimeRef = useRef(0);                       // Timestamp when simplify started
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [lastDurationMs, setLastDurationMs] = useState(null);
+  const [etaMs, setEtaMs] = useState(0);
+  const timerRef = useRef(null);
+  const startTimeRef = useRef(0);
 
-  // ── ACCESSIBILITY SETTINGS (BDA-recommended reading customisation) ──────
-  const [fontSize, setFontSize] = useState(20);         // Text size in pixels (14-32)
-  const [letterSpacing, setLetterSpacing] = useState(0.08);  // Space between letters in em units
-  const [wordSpacing, setWordSpacing] = useState(0.16);      // Space between words in em units
-  const [lineHeight, setLineHeight] = useState(2.0);         // Space between lines (1.2-3.0)
-  const [useDyslexicFont, setUseDyslexicFont] = useState(false); // Toggle OpenDyslexic font
-  const [readingBgColor, setReadingBgColor] = useState("#FFFFFF"); // BDA background colour (cream, blue, etc.)
-  const [themeIndex, setThemeIndex] = useState(0);      // Which colour theme is active (0-5)
-  const [showSettings, setShowSettings] = useState(false); // Whether settings panel is visible
+  const [fontSize, setFontSize] = useState(20);
+  const [letterSpacing, setLetterSpacing] = useState(0.08);
+  const [wordSpacing, setWordSpacing] = useState(0.16);
+  const [lineHeight, setLineHeight] = useState(2.0);
+  const [useDyslexicFont, setUseDyslexicFont] = useState(false);
+  const [readingBgColor, setReadingBgColor] = useState("#FFFFFF");
+  const [themeIndex, setThemeIndex] = useState(0);
+  const [showSettings, setShowSettings] = useState(false);
 
-  // ── SENTENCE-LEVEL SIMPLIFICATION (click a sentence to simplify it) ─────
-  const [selectedSentence, setSelectedSentence] = useState(null); // Currently selected sentence { text, index, simplified, loading, scores }
-  const [sentencePopupPos, setSentencePopupPos] = useState({ top: 0, left: 0 }); // Position of the popup tooltip
+  const [selectedSentence, setSelectedSentence] = useState(null);
+  const [sentencePopupPos, setSentencePopupPos] = useState({ top: 0, left: 0 });
 
-  // ── Q&A CHAT (ask questions about the loaded text) ──────────────────────
-  const [chatMessages, setChatMessages] = useState([]); // Array of { role: "user"|"assistant", content: "..." }
-  const [chatInput, setChatInput] = useState("");        // Current text in the chat input box
-  const [chatLoading, setChatLoading] = useState(false); // True while waiting for AI answer
-  const chatEndRef = useRef(null);                       // Auto-scroll to latest message
+  const [chatMessages, setChatMessages] = useState([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+  const chatEndRef = useRef(null);
 
-  // ── SUMMARY (AI-generated summary of the loaded text) ───────────────────
-  const [summary, setSummary] = useState(null);          // The summary text from the backend
-  const [summaryLoading, setSummaryLoading] = useState(false); // True while generating summary
+  const [summary, setSummary] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
 
-  // ── BULK SIMPLIFICATION (for large documents, simplifies in sections) ───
-  const [bulkProgress, setBulkProgress] = useState(null); // { current, total, percent } progress tracker
+  const [bulkProgress, setBulkProgress] = useState(null);
 
-  // ── READING RULER (highlights one line at a time to help track reading) ─
-  const [rulerEnabled, setRulerEnabled] = useState(false); // Whether the ruler is turned on
-  const [rulerY, setRulerY] = useState(0);               // Y position of the ruler highlight band
-  const simplifiedRef = useRef(null);                    // Reference to the simplified text container
-  const [rulerVisible, setRulerVisible] = useState(false); // Whether mouse is over the text area
+  const [rulerEnabled, setRulerEnabled] = useState(false);
+  const [rulerY, setRulerY] = useState(0);
+  const simplifiedRef = useRef(null);
+  const [rulerVisible, setRulerVisible] = useState(false);
 
-  // ── WORD BANK (save and define difficult words) ─────────────────────────
-  const [wordBank, setWordBank] = useState([]);          // Array of { word, definition, timestamp }
-  const [showWordBank, setShowWordBank] = useState(false); // Whether word bank panel is visible
-  const [definingWord, setDefiningWord] = useState(null);  // Word currently being defined
+  const [wordBank, setWordBank] = useState([]);
+  const [showWordBank, setShowWordBank] = useState(false);
+  const [definingWord, setDefiningWord] = useState(null);
 
-  // ── MIND MAP (visual concept map of the text's main ideas) ──────────────
-  const [mindMap, setMindMap] = useState(null);           // { nodes: [...], edges: [...] } from backend
+  const [mindMap, setMindMap] = useState(null);
   const [mindMapLoading, setMindMapLoading] = useState(false);
-  const [selectedNode, setSelectedNode] = useState(null); // ID of the clicked node
-  const [mindMapFullscreen, setMindMapFullscreen] = useState(false); // Fullscreen mode toggle
-  const [nodePositions, setNodePositions] = useState({}); // { nodeId: { x, y } } for each node
-  const [dragNode, setDragNode] = useState(null);         // Node being dragged
-  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 }); // Offset for smooth dragging
-  const [showMindMap, setShowMindMap] = useState(false);  // Whether mind map tab is active
-  const svgRef = useRef(null);                            // Reference to the SVG element
+  const [selectedNode, setSelectedNode] = useState(null);
+  const [mindMapFullscreen, setMindMapFullscreen] = useState(false);
+  const [nodePositions, setNodePositions] = useState({});
+  const [dragNode, setDragNode] = useState(null);
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  const [showMindMap, setShowMindMap] = useState(false);
+  const svgRef = useRef(null);
 
-  // ── LEXI AI VOICE COMPANION (speaks encouragement and guidance) ─────────
-  // Lexi uses Web Speech API (lightweight) — NOT Kokoro (which is heavier).
-  const [lexiEnabled, setLexiEnabled] = useState(true);   // Whether Lexi is turned on
-  const [lexiMessage, setLexiMessage] = useState("");     // Current message shown in Lexi's bubble
-  const [lexiSpeaking, setLexiSpeaking] = useState(false); // True while Lexi is speaking
-  const lexiTimeoutRef = useRef(null);                    // Timeout for delayed Lexi messages
+  const [lexiEnabled, setLexiEnabled] = useState(true);
+  const [lexiMessage, setLexiMessage] = useState("");
+  const [lexiSpeaking, setLexiSpeaking] = useState(false);
+  const lexiTimeoutRef = useRef(null);
 
-  // ── ONBOARDING WIZARD (first-time user setup) ──────────────────────────
-  const [showOnboarding, setShowOnboarding] = useState(false); // Show/hide the wizard
-  const [onboardingStep, setOnboardingStep] = useState(0);     // Current step (0-4)
-  const [userProfile, setUserProfile] = useState(null);        // Saved user profile { name, age, problems, ... }
-  const [onboardingData, setOnboardingData] = useState({       // Data being collected during onboarding
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState(0);
+  const [userProfile, setUserProfile] = useState(null);
+  const [onboardingData, setOnboardingData] = useState({
     name: "",
     age: "",
     studyLevel: "",
     subject: "",
-    problems: [],  // Array of reading problem IDs (e.g. "losing_place")
+    problems: [],
   });
 
-  // ── CHUNKED READING MODE (break text into small pieces) ─────────────────
-  const [chunkedMode, setChunkedMode] = useState(false);  // Whether chunked mode is enabled
-  const [chunks, setChunks] = useState([]);               // Array of sentence chunks
-  const [currentChunk, setCurrentChunk] = useState(0);    // Index of the chunk being read
-  const [chunkUnderstood, setChunkUnderstood] = useState(false); // User clicked "I Understand"
+  const [chunkedMode, setChunkedMode] = useState(false);
+  const [chunks, setChunks] = useState([]);
+  const [currentChunk, setCurrentChunk] = useState(0);
+  const [chunkUnderstood, setChunkUnderstood] = useState(false);
 
-  // ── SPACED REPETITION (remind key concepts every few chunks) ────────────
-  const [keyConcepts, setKeyConcepts] = useState([]);     // Key concepts extracted during simplification
-  const [conceptReminders, setConceptReminders] = useState(0); // Counter for which concept to remind next
+  const [keyConcepts, setKeyConcepts] = useState([]);
+  const [conceptReminders, setConceptReminders] = useState(0);
 
-  // ── QUIZ GENERATOR (comprehension questions from the text) ──────────────
-  const [quizQuestions, setQuizQuestions] = useState([]); // Array of question objects from backend
+  const [quizQuestions, setQuizQuestions] = useState([]);
   const [quizLoading, setQuizLoading] = useState(false);
   const [showQuiz, setShowQuiz] = useState(false);
-  const [quizAnswers, setQuizAnswers] = useState({});     // { questionIndex: selectedOptionIndex }
-  const [quizSubmitted, setQuizSubmitted] = useState(false); // True after clicking Submit
-  const [quizScore, setQuizScore] = useState(0);          // Number of correct answers
+  const [quizAnswers, setQuizAnswers] = useState({});
+  const [quizSubmitted, setQuizSubmitted] = useState(false);
+  const [quizScore, setQuizScore] = useState(0);
+  const [showQuizOverlay, setShowQuizOverlay] = useState(false);
+  const [showWordBankPanel, setShowWordBankPanel] = useState(false);
 
-  // ── MULTI-LEVEL SIMPLIFICATION (mild/moderate/maximum versions) ─────────
-  const [multiLevelData, setMultiLevelData] = useState(null); // Response from /simplify-multi endpoint
+  const [wordTooltip, setWordTooltip] = useState(null);
+  const [wordAddedToast, setWordAddedToast] = useState(null);
+
+  const [multiLevelData, setMultiLevelData] = useState(null);
   const [multiLevelLoading, setMultiLevelLoading] = useState(false);
   const [showMultiLevel, setShowMultiLevel] = useState(false);
-  const [activeSimplifyLevel, setActiveSimplifyLevel] = useState("moderate"); // Which tab is active
+  const [activeSimplifyLevel, setActiveSimplifyLevel] = useState("moderate");
 
-  // ── COPY ICON STATE (tracks "Copied!" feedback for each panel) ──────────
-  const [copiedSimplified, setCopiedSimplified] = useState(false); // True briefly after copying simplified text
-  const [copiedOriginal, setCopiedOriginal] = useState(false);     // True briefly after copying original text
+  const [copiedSimplified, setCopiedSimplified] = useState(false);
+  const [copiedOriginal, setCopiedOriginal] = useState(false);
 
-  // ── EDIT MODE for simplified text ──────────────────────────────────────
-  const [editingSimplified, setEditingSimplified] = useState(false); // True when user is editing the simplified text
-  const [editedText, setEditedText] = useState("");                  // The text being edited
+  const [editingSimplified, setEditingSimplified] = useState(false);
+  const [editedText, setEditedText] = useState("");
 
-  // ── TUTORIAL WALKTHROUGH (step-by-step feature guide) ───────────────────
   const [showTutorial, setShowTutorial] = useState(false);
   const [tutorialStep, setTutorialStep] = useState(0);
 
-  const tutorialSteps = [
-    {
-      title: "Welcome to LexiRead!",
-      description: "Hi there! I'm Lexi, your reading assistant. LexiRead is built specifically for people with dyslexia — it uses AI to make difficult text easier to read. Let me walk you through every feature so you know exactly how to use it.",
-      icon: "👋",
-      lexiSays: "Welcome! I'm Lexi, and I'll walk you through every feature of LexiRead. Let's go!",
-    },
-    {
-      title: "Paste Your Text",
-      description: "On the left side of the screen, you'll see a big text box. This is where you paste the text you want to simplify. You can copy text from a textbook, an article, a website, an email — anything that feels hard to read. Just paste it in there and LexiRead will do the rest.",
-      icon: "📝",
-      lexiSays: "See the big text box on the left? Paste any difficult text in there. It could be from a textbook, a website, or anything you're struggling to read.",
-    },
-    {
-      title: "Upload a File",
-      description: "If you have a document saved on your computer, you don't need to copy and paste. Click the grey 'Upload File' button below the text box. You can upload PDF documents, Word documents (.docx), plain text files (.txt), and Markdown files (.md). LexiRead will automatically pull the text out of the file for you.",
-      icon: "📄",
-      lexiSays: "You can also upload a file instead of pasting. Click the Upload File button — it works with PDFs, Word documents, and text files.",
-    },
-    {
-      title: "Simplify Your Text",
-      description: "Once your text is in the box, click the big blue 'Simplify Text' button. The AI will rewrite the text using simpler words and shorter sentences — but the meaning stays the same. Before you click, you can choose a target reading level from the dropdown menu. For example, 'Very Easy (Grade 5)' will give you the simplest version possible.",
-      icon: "✨",
-      lexiSays: "Now click the blue Simplify Text button. The AI rewrites everything in simpler words. You can pick your target reading level from the dropdown — Grade 5 is the easiest.",
-    },
-    {
-      title: "Read Aloud",
-      description: "After the text is simplified, a green 'Read Aloud' button appears below it. Click it and your computer will read the simplified text out loud to you. This is really helpful if you find it easier to listen than to read, or if you want to follow along with the audio while reading. Click again to stop.",
-      icon: "🔊",
-      lexiSays: "The green Read Aloud button reads the text out loud for you. It's great when you want to listen instead of reading, or follow along with the audio.",
-    },
-    {
-      title: "Chunked Reading Mode",
-      description: "Long texts can feel overwhelming. Turn on 'Chunked Mode' using the toggle button, and LexiRead will break the text into small pieces — just 2 or 3 sentences at a time. You read one chunk, click 'I Understand' when you're ready, and then the next chunk appears. There's a progress bar at the top so you always know how far you've come.",
-      icon: "📖",
-      lexiSays: "Chunked Mode breaks long text into small pieces. You read one bit at a time, press I Understand, and the next bit appears. No more feeling overwhelmed by walls of text!",
-    },
-    {
-      title: "Reading Ruler",
-      description: "The Reading Ruler is a tool that follows your mouse and highlights just one line at a time. It darkens everything above and below the line you're reading, so your eyes don't jump to the wrong line. Click the 'Ruler: OFF' button to turn it on, then move your mouse over the simplified text to use it.",
-      icon: "📏",
-      lexiSays: "The Reading Ruler highlights one line at a time so your eyes don't jump around. Turn it on with the Ruler button and move your mouse over the text.",
-    },
-    {
-      title: "Get a Summary",
-      description: "Click the purple 'Summarise' button and the AI will create a short summary of your text — usually just a few sentences that capture the main idea. This is useful when you need to quickly understand what a long passage is about before diving into the details.",
-      icon: "📋",
-      lexiSays: "The Summarise button gives you a short version of the whole text — just the main points in a few sentences. Great for getting the big picture quickly.",
-    },
-    {
-      title: "Mind Map",
-      description: "Click the pink 'Mind Map' button and LexiRead creates a visual diagram of the main ideas in your text. The central topic goes in the middle, and related concepts branch out from it. You can click on any bubble to highlight it, and drag bubbles around to rearrange the map. It's a great way to see how ideas connect.",
-      icon: "🧠",
-      lexiSays: "The Mind Map turns your text into a visual diagram. The main topic is in the centre, with related ideas branching out. You can drag the bubbles around!",
-    },
-    {
-      title: "Word Bank",
-      description: "When you're reading the simplified text, double-click any word you don't know. It gets saved to your Word Bank — a personal vocabulary list. LexiRead will look up the definition for you automatically. Click the 'Word Bank' button to see all the words you've saved, along with their meanings.",
-      icon: "📖",
-      lexiSays: "Double-click any word you don't understand in the simplified text. It gets saved to your Word Bank with its definition. Build your own personal dictionary!",
-    },
-    {
-      title: "Quiz Yourself",
-      description: "After reading, click the orange 'Quiz' button. The AI will create 5 multiple-choice questions to test whether you understood the text. Pick your answers, then click Submit to see your score. Every question shows the correct answer and an explanation so you can learn from any mistakes. You can retake the quiz as many times as you like.",
-      icon: "📝",
-      lexiSays: "The Quiz button creates 5 questions about your text. Answer them, submit, and see your score with explanations. You can retake it as many times as you want!",
-    },
-    {
-      title: "Multi-Level Simplification",
-      description: "Click the purple 'Multi-Level' button and the AI creates three versions of your text at different difficulty levels: Mild (slightly easier, good for a quick clean-up), Moderate (much simpler, good for most users), and Maximum (the simplest possible version, using very basic words a 10-year-old would know). Each version shows its reading score so you can compare. Use the tabs to switch between them.",
-      icon: "🔄",
-      lexiSays: "Multi-Level gives you three versions of your text: Mild, Moderate, and Maximum simplification. Switch between them using the tabs to find the level that works best for you.",
-    },
-    {
-      title: "Ask Questions",
-      description: "At the bottom of the page, you'll find a Q&A chat box. Type any question about the text you've loaded — like 'What is the main idea?' or 'What does this word mean?' — and the AI will answer based on the text. It's like having a tutor who's read the same passage as you.",
-      icon: "💬",
-      lexiSays: "The Q&A chat at the bottom lets you ask any question about the text. Type your question and I'll answer based on what you're reading. It's like having a personal tutor!",
-    },
-    {
-      title: "History",
-      description: "Every file you upload and every text you simplify is automatically saved in your History. Click the grey 'History' button to see all your past texts. Click on any entry to reload it instantly — your previous results come back too. History is saved on your browser, so it's there even if you close the page and come back later.",
-      icon: "📚",
-      lexiSays: "Your History saves everything automatically. Click the History button anytime to go back to a previous text. It even survives closing the browser!",
-    },
-    {
-      title: "Accessibility Settings",
-      description: "Click 'Settings' in the blue bar at the top. You can: change the font size (make text bigger or smaller), adjust letter spacing and word spacing (more space between letters helps some dyslexic readers), change line height (more space between lines), turn on the OpenDyslexic font (a special font designed for dyslexia), and switch colour themes (try Cream or Peach for less eye strain, or Dark mode for night reading).",
-      icon: "⚙️",
-      lexiSays: "In Settings you can change the font size, spacing, line height, turn on a dyslexia-friendly font, and pick a colour theme. Try Cream or Peach — many people find those easier on the eyes.",
-    },
-    {
-      title: "You're Ready!",
-      description: "That's everything! Here's a quick summary: paste text or upload a file, click Simplify, then explore with Quiz, Multi-Level, Summary, Mind Map, Read Aloud, and the Q&A chat. I'll be floating in the bottom-right corner to guide you. If you ever need this tour again, click the 'Tutorial' button in the top bar. Let's get started!",
-      icon: "🎊",
-      lexiSays: "You're all set! Paste some text or upload a file to get started. I'll be right here in the corner if you need me. You've got this!",
-    },
-  ];
+  const tutorialSteps = TUTORIAL_STEPS;
 
-  // Session History
   const [sessionHistory, setSessionHistory] = useState([]);
   const [showHistory, setShowHistory] = useState(false);
 
-  // Navigation (redesigned: top nav instead of sidebar)
   const [currentView, setCurrentView] = useState("reader");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
-  // ── NAVIGATION & UI PANELS ──────────────────────────────────────────────
-  const [rightPanelTab, setRightPanelTab] = useState("summary"); // Active tab in the bottom panel (summary/quiz/mindmap/concepts)
+  const [rightPanelTab, setRightPanelTab] = useState("summary");
 
-  // ============================================================================
-  // SIDE EFFECTS (useEffect hooks)
-  // ============================================================================
-  // useEffect runs code when the component mounts or when dependencies change.
-  // These load/save data to localStorage so it persists between sessions.
-  // ============================================================================
-
-  // History is now loaded from the server per-user (see loadUserHistory below).
-  // localStorage is no longer used for history — each user gets their own.
-
-  /**
-   * addToHistory — saves a reading session entry (upload, simplification, etc.)
-   * to the history array, keeping only the 20 most recent entries.
-   */
   const addToHistory = useCallback((entry) => {
     setSessionHistory((prev) => {
-      const updated = [entry, ...prev].slice(0, 20); // keep last 20
+      const updated = [entry, ...prev].slice(0, 20);
       return updated;
     });
-    // Also save to server so history persists across logins/devices
     saveHistoryEntryToServer(entry);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authToken]);
 
-  /**
-   * loadFromHistory — restores a previous session from the history panel.
-   * Puts the original text back, restores the simplification result, and
-   * switches to the reader view.
-   */
   const loadFromHistory = (entry) => {
     setInputText(entry.text);
     if (entry.result) setResult(entry.result);
@@ -390,10 +197,8 @@ function App() {
     lexiSpeak(`Loaded "${entry.title}" from your history, ${userName}!`);
   };
 
-  /** clearHistory — deletes all session history from the server and local state */
   const clearHistory = async () => {
     setSessionHistory([]);
-    // Clear from server too
     if (authToken) {
       try {
         await fetch("http://localhost:8000/user/history", {
@@ -405,16 +210,6 @@ function App() {
     lexiSpeak("History cleared!");
   };
 
-  // ============================================================================
-  // AUTHENTICATION FUNCTIONS — Login, Register, Logout
-  // ============================================================================
-  // These functions handle user authentication with the backend.
-  // JWT tokens are stored in localStorage to persist across page refreshes.
-  // ============================================================================
-
-  /**
-   * handleLogin — sends email + password to /login, stores the JWT token.
-   */
   const handleLogin = async (email, password) => {
     setAuthLoading(true);
     setAuthError("");
@@ -427,7 +222,6 @@ function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Login failed");
 
-      // Store token and user info
       localStorage.setItem("lexiread_token", data.token);
       localStorage.setItem("lexiread_user", JSON.stringify({
         user_id: data.user_id,
@@ -438,7 +232,8 @@ function App() {
       setAuthUser({ user_id: data.user_id, display_name: data.display_name, email: data.email });
       setAuthError("");
 
-      // Load user's word bank, settings, and history from the server
+      setSessionHistory([]);
+      setWordBank([]);
       loadUserWordBank(data.token);
       loadUserSettings(data.token);
       loadUserHistory(data.token);
@@ -449,9 +244,6 @@ function App() {
     }
   };
 
-  /**
-   * handleRegister — sends email + password + name to /register, stores the JWT.
-   */
   const handleRegister = async (email, password, displayName) => {
     setAuthLoading(true);
     setAuthError("");
@@ -464,7 +256,6 @@ function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Registration failed");
 
-      // Store token and user info
       localStorage.setItem("lexiread_token", data.token);
       localStorage.setItem("lexiread_user", JSON.stringify({
         user_id: data.user_id,
@@ -474,6 +265,9 @@ function App() {
       setAuthToken(data.token);
       setAuthUser({ user_id: data.user_id, display_name: data.display_name, email: data.email });
       setAuthError("");
+
+      setSessionHistory([]);
+      setWordBank([]);
     } catch (err) {
       setAuthError(err.message);
     } finally {
@@ -481,9 +275,6 @@ function App() {
     }
   };
 
-  /**
-   * handleLogout — clears the JWT and user data, returns to login screen.
-   */
   const handleLogout = () => {
     localStorage.removeItem("lexiread_token");
     localStorage.removeItem("lexiread_user");
@@ -492,13 +283,10 @@ function App() {
     setResult(null);
     setInputText("");
     setSummary(null);
-    setSessionHistory([]);  // Clear history so next user starts fresh
-    setWordBank([]);        // Clear word bank too
+    setSessionHistory([]);
+    setWordBank([]);
   };
 
-  /**
-   * loadUserWordBank — fetches the user's saved word bank from the backend.
-   */
   const loadUserWordBank = async (token) => {
     try {
       const res = await fetch("http://localhost:8000/user/wordbank", {
@@ -511,9 +299,6 @@ function App() {
     } catch (e) { /* ignore — word bank will start empty */ }
   };
 
-  /**
-   * loadUserSettings — fetches the user's saved settings from the backend.
-   */
   const loadUserSettings = async (token) => {
     try {
       const res = await fetch("http://localhost:8000/user/settings", {
@@ -522,7 +307,6 @@ function App() {
       if (res.ok) {
         const data = await res.json();
         const s = data.settings || {};
-        // Apply saved settings
         if (s.fontSize) setFontSize(s.fontSize);
         if (s.letterSpacing !== undefined) setLetterSpacing(s.letterSpacing);
         if (s.wordSpacing !== undefined) setWordSpacing(s.wordSpacing);
@@ -534,12 +318,8 @@ function App() {
     } catch (e) { /* ignore */ }
   };
 
-  /**
-   * saveWordToServer — saves a word to the user's server-side word bank.
-   * Called whenever a word is added to the local word bank.
-   */
   const saveWordToServer = async (word, definition) => {
-    if (!authToken) return; // Not logged in — skip server save
+    if (!authToken) return;
     try {
       await fetch("http://localhost:8000/user/wordbank", {
         method: "POST",
@@ -552,10 +332,6 @@ function App() {
     } catch (e) { /* ignore */ }
   };
 
-  /**
-   * loadUserHistory — fetches the user's Library (session history) from the server.
-   * Each user gets their own history, so switching accounts loads different data.
-   */
   const loadUserHistory = async (token) => {
     try {
       const res = await fetch("http://localhost:8000/user/history", {
@@ -568,10 +344,6 @@ function App() {
     } catch (e) { /* ignore — history will start empty */ }
   };
 
-  /**
-   * saveHistoryEntryToServer — saves a single history entry to the server.
-   * Called whenever addToHistory adds a new entry.
-   */
   const saveHistoryEntryToServer = async (entry) => {
     if (!authToken) return;
     try {
@@ -586,10 +358,6 @@ function App() {
     } catch (e) { /* ignore */ }
   };
 
-  /**
-   * saveSettingsToServer — saves the user's current settings to the backend.
-   * Called periodically when settings change.
-   */
   const saveSettingsToServer = async () => {
     if (!authToken) return;
     try {
@@ -609,7 +377,6 @@ function App() {
     } catch (e) { /* ignore */ }
   };
 
-  // Load user data when app starts (if already logged in)
   useEffect(() => {
     if (authToken) {
       loadUserWordBank(authToken);
@@ -619,7 +386,6 @@ function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto-save settings to server when they change (debounced by 2 seconds)
   useEffect(() => {
     if (!authToken) return;
     const timer = setTimeout(() => saveSettingsToServer(), 2000);
@@ -627,32 +393,13 @@ function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fontSize, letterSpacing, wordSpacing, lineHeight, useDyslexicFont, themeIndex, targetLevel]);
 
+  const lexiAudioRef = useRef(null);
+  const lexiUrlRef = useRef(null);
 
-  // ============================================================================
-  // LEXI AI VOICE COMPANION
-  // ============================================================================
-  // Lexi is the friendly AI assistant that speaks encouragement and guidance.
-  // IMPORTANT: Lexi uses the lightweight Web Speech API (built into browsers),
-  // NOT the Kokoro TTS engine. Kokoro is heavy (~50MB WASM model) and is
-  // reserved only for the main "Read Aloud" button (speakText function below).
-  // ============================================================================
-
-  const lexiAudioRef = useRef(null);   // Reference to Lexi's audio element
-  const lexiUrlRef = useRef(null);     // Blob URL for Lexi audio (for cleanup)
-
-  /**
-   * lexiSpeak — makes Lexi say a message using the Web Speech API.
-   * @param {string} message - What Lexi says (shown in bubble + spoken aloud)
-   * @param {number} delay  - Milliseconds to wait before speaking (default 0)
-   *
-   * Uses Web Speech API (lightweight, instant) — NOT Kokoro.
-   * Cancels any previous Lexi speech before starting a new one.
-   */
   const lexiSpeak = useCallback((message, delay = 0) => {
     if (!lexiEnabled) return;
     if (lexiTimeoutRef.current) clearTimeout(lexiTimeoutRef.current);
     lexiTimeoutRef.current = setTimeout(() => {
-      // Stop any playing lexi audio
       if (lexiAudioRef.current) {
         lexiAudioRef.current.pause();
         lexiAudioRef.current = null;
@@ -676,7 +423,6 @@ function App() {
     }, delay);
   }, [lexiEnabled]);
 
-  /** lexiStop — immediately stops Lexi speaking and clears the message bubble */
   const lexiStop = useCallback(() => {
     if (lexiAudioRef.current) {
       lexiAudioRef.current.pause();
@@ -692,33 +438,20 @@ function App() {
     if (lexiTimeoutRef.current) clearTimeout(lexiTimeoutRef.current);
   }, []);
 
-  // Get user's name for personalised messages (falls back to "friend")
   const userName = userProfile?.name || authUser?.display_name || "friend";
 
-  // ============================================================================
-  // ONBOARDING: Load saved user profile on first render
-  // ============================================================================
-  // If the user has visited before, their profile is in localStorage.
-  // If not, the onboarding wizard opens to collect their name, age, and
-  // reading difficulties so the app can auto-configure settings.
-  // ============================================================================
-
   useEffect(() => {
-    // Load voices (Chrome needs a kick)
     window.speechSynthesis.getVoices();
 
     const saved = localStorage.getItem("lexiread_profile");
     if (saved) {
       const profile = JSON.parse(saved);
       setUserProfile(profile);
-      // Auto-configure based on saved problems
       applyAutoConfig(profile.problems || []);
-      // Greet returning user
       setTimeout(() => {
         lexiSpeak(`Welcome back, ${profile.name}! I'm Lexi, your reading buddy. I'm here to help you today. Paste some text or upload a PDF whenever you're ready. No rush!`);
       }, 1500);
     } else {
-      // First-time user — show onboarding
       setShowOnboarding(true);
       setTimeout(() => {
         lexiSpeak("Hello! Welcome to LexiRead! I'm Lexi, your reading helper. Let's set things up so I can help you better. Don't worry, it's really quick!");
@@ -727,99 +460,29 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /**
-   * applyAutoConfig — automatically adjusts app settings based on the user's
-   * reported reading problems (selected during onboarding).
-   *
-   * For example:
-   * - "losing_place" → turns on the reading ruler
-   * - "long_words"   → enables OpenDyslexic font + wider letter spacing
-   * - "too_much_text" → enables chunked mode + larger text + taller lines
-   */
   const applyAutoConfig = (problems) => {
-    if (problems.includes("losing_place")) {
-      setRulerEnabled(true);
-    }
-    if (problems.includes("long_words")) {
-      setUseDyslexicFont(true);
-      setLetterSpacing(0.12);
-    }
-    if (problems.includes("too_much_text")) {
-      setChunkedMode(true);
-      setFontSize(20);
-      setLineHeight(2.2);
-    }
-    if (problems.includes("remembering")) {
-      setChunkedMode(true);
-    }
-    if (problems.includes("understanding")) {
-      setFontSize(20);
-    }
+    const config = getAutoConfig(problems);
+    if (config.rulerEnabled) setRulerEnabled(true);
+    if (config.useDyslexicFont) setUseDyslexicFont(true);
+    if (config.letterSpacing !== undefined) setLetterSpacing(config.letterSpacing);
+    if (config.chunkedMode) setChunkedMode(true);
+    if (config.fontSize) setFontSize(config.fontSize);
+    if (config.lineHeight) setLineHeight(config.lineHeight);
   };
 
-  // ============================================================================
-  // ONBOARDING WIZARD — Step definitions and handlers
-  // ============================================================================
-  // The wizard collects: name → age → study level → subject → reading problems.
-  // Each step has a Lexi voiceover and an input type (text, select, checklist).
-  // ============================================================================
+  const onboardingSteps = ONBOARDING_STEPS;
 
-  const onboardingSteps = [
-    {
-      question: "What's your name?",
-      lexiSays: "First, what's your name? I'd love to know who I'm helping today!",
-      type: "text",
-      field: "name",
-      placeholder: "Type your name here...",
-    },
-    {
-      question: "How old are you?",
-      lexiSays: `Nice to meet you! How old are you?`,
-      type: "text",
-      field: "age",
-      placeholder: "Type your age...",
-    },
-    {
-      question: "What level are you studying at?",
-      lexiSays: "What level are you studying at? Pick the one that fits you best.",
-      type: "select",
-      field: "studyLevel",
-      options: ["Secondary School", "Sixth Form / College", "Undergraduate", "Master's", "PhD"],
-    },
-    {
-      question: "What subject are you studying?",
-      lexiSays: "Great! And what subject are you studying?",
-      type: "text",
-      field: "subject",
-      placeholder: "e.g. Psychology, Computer Science, Biology...",
-    },
-    {
-      question: "What reading problems do you face?",
-      lexiSays: "Last one! Tick any reading problems you face. This helps me set things up just right for you.",
-      type: "checklist",
-      field: "problems",
-    },
-  ];
-
-  /**
-   * handleOnboardingNext — advances the wizard to the next step.
-   * Validates the current step's input before proceeding.
-   * On the final step, saves the profile to localStorage and opens the tutorial.
-   */
   const handleOnboardingNext = () => {
     const step = onboardingSteps[onboardingStep];
-    // Validate current step
     if (step.type === "text" && !onboardingData[step.field].trim()) return;
     if (step.type === "select" && !onboardingData[step.field]) return;
 
     if (onboardingStep < onboardingSteps.length - 1) {
       const nextStep = onboardingStep + 1;
       setOnboardingStep(nextStep);
-      // Lexi speaks the next question
       const next = onboardingSteps[nextStep];
       lexiSpeak(next.lexiSays, 300);
     } else {
-      // Save profile
       const profile = { ...onboardingData };
       localStorage.setItem("lexiread_profile", JSON.stringify(profile));
       setUserProfile(profile);
@@ -831,7 +494,6 @@ function App() {
     }
   };
 
-  /** handleOnboardingProblemToggle — toggles a reading problem checkbox on/off */
   const handleOnboardingProblemToggle = (problemId) => {
     setOnboardingData(prev => ({
       ...prev,
@@ -841,52 +503,27 @@ function App() {
     }));
   };
 
-  // ============================================================================
-  // CHUNKED READING MODE
-  // ============================================================================
-  // Breaks simplified text into individual sentences so the user reads one
-  // small piece at a time. After reading each chunk, they click "I Understand"
-  // before the next chunk appears. Every 3 chunks, a key concept is reminded
-  // (spaced repetition).
-  // ============================================================================
+  // splitIntoChunks imported from ./utils
 
-  /**
-   * splitIntoChunks — splits text into individual sentences using regex.
-   * Each sentence becomes one "chunk" the user reads one at a time.
-   */
-  const splitIntoChunks = (text) => {
-    if (!text) return [];
-    const sentences = text.match(/[^.!?]+[.!?]+/g) || [text];
-    return sentences.map(s => s.trim()).filter(s => s.length > 0);
-  };
-
-  /**
-   * handleNextChunk — moves to the next sentence chunk.
-   * Also triggers spaced repetition reminders every 3 chunks.
-   */
   const handleNextChunk = () => {
     setChunkUnderstood(false);
     if (currentChunk < chunks.length - 1) {
       const nextIdx = currentChunk + 1;
       setCurrentChunk(nextIdx);
 
-      // Spaced repetition: every 3 chunks, remind a key concept
       if (keyConcepts.length > 0 && (nextIdx + 1) % 3 === 0) {
         const conceptIdx = conceptReminders % keyConcepts.length;
         const concept = keyConcepts[conceptIdx];
         setConceptReminders(prev => prev + 1);
         lexiSpeak(`Before we continue, ${userName}, remember this key idea: ${concept}. Got it? Alright, here's the next part.`, 200);
       } else {
-        // Reassurance checkpoint
         lexiSpeak(`Great job, ${userName}! Here's the next part. Take your time reading it.`, 200);
       }
     } else {
-      // Finished all chunks
       lexiSpeak(`Amazing, ${userName}! You've read the whole text! I'm really proud of you. You can ask me questions about it now, or try the mind map to see how the ideas connect!`, 300);
     }
   };
 
-  /** handleChunkUnderstood — called when user clicks "I Understand" on a chunk */
   const handleChunkUnderstood = () => {
     setChunkUnderstood(true);
     const encouragements = [
@@ -900,25 +537,24 @@ function App() {
     lexiSpeak(msg, 200);
   };
 
-  // ============================================================================
-  // DERIVED VALUES & UTILITY EFFECTS
-  // ============================================================================
-
-  const theme = THEMES[themeIndex];  // Current colour theme object { bg, text, ... }
-  // Font: OpenDyslexic (dyslexia-friendly) or system default
+  const theme = THEMES[themeIndex];
   const fontFamily = useDyslexicFont ? "'OpenDyslexic', sans-serif" : "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif";
 
-  // Auto-scroll the Q&A chat to the latest message whenever messages change
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [chatMessages]);
 
-  // ── READING RULER — tracks the mouse position to highlight one line ────
-  /**
-   * handleRulerMouseMove — updates the ruler's Y position as the mouse moves
-   * over the simplified text area, creating a highlight band that follows
-   * the cursor to help the reader track which line they're on.
-   */
+  useEffect(() => {
+    if (!wordTooltip) return;
+    const handleClickAway = (e) => {
+      if (!e.target.closest(".word-tooltip-popup")) {
+        setWordTooltip(null);
+      }
+    };
+    document.addEventListener("mousedown", handleClickAway);
+    return () => document.removeEventListener("mousedown", handleClickAway);
+  }, [wordTooltip]);
+
   const handleRulerMouseMove = useCallback((e) => {
     if (!rulerEnabled || !simplifiedRef.current) return;
     const rect = simplifiedRef.current.getBoundingClientRect();
@@ -927,24 +563,10 @@ function App() {
     setRulerVisible(true);
   }, [rulerEnabled]);
 
-  /** handleRulerMouseLeave — hides the ruler when mouse leaves the text area */
   const handleRulerMouseLeave = useCallback(() => {
     setRulerVisible(false);
   }, []);
 
-  // ── SENTENCE-LEVEL SIMPLIFICATION ─────────────────────────────────────
-  /**
-   * handleSentenceClick — called when user clicks a single sentence in the
-   * original text panel (after full-text simplification is complete).
-   *
-   * How it works:
-   * 1. User clicks a sentence in the original text (left panel)
-   * 2. A popup appears near the clicked sentence
-   * 3. The sentence is sent to /simplify-sentence backend endpoint
-   * 4. Popup shows: original vs simplified + Flesch-Kincaid grade comparison
-   *
-   * Sentences shorter than 10 characters are ignored (too short to simplify).
-   */
   const handleSentenceClick = useCallback(async (sentenceText, sentenceIndex, event) => {
     if (!sentenceText || sentenceText.trim().length < 10) return;
 
@@ -973,16 +595,6 @@ function App() {
     }
   }, [targetLevel]);
 
-  // ── WORD BANK — double-click a word to save it and get its definition ──
-  /**
-   * handleWordDoubleClick — when user double-clicks a word in the text:
-   * 1. Gets the selected word from the browser selection
-   * 2. Adds it to the word bank with "Loading..." as placeholder definition
-   * 3. Sends the word to /define backend endpoint
-   * 4. Updates the word bank entry with the real definition
-   *
-   * Skips multi-word selections and words already in the bank.
-   */
   const handleWordDoubleClick = useCallback(async (e) => {
     const selection = window.getSelection();
     const word = selection.toString().trim();
@@ -1005,7 +617,6 @@ function App() {
       setWordBank((prev) =>
         prev.map((w) => (w.word.toLowerCase() === word.toLowerCase() ? { ...w, definition } : w))
       );
-      // Also save to server-side word bank (per-user storage)
       saveWordToServer(word, definition);
     } catch {
       setWordBank((prev) =>
@@ -1019,39 +630,68 @@ function App() {
     setDefiningWord(null);
   }, [wordBank]);
 
-  /** removeFromWordBank — deletes a word from the saved word bank */
   const removeFromWordBank = (word) => {
     setWordBank((prev) => prev.filter((w) => w.word !== word));
   };
 
-  // ============================================================================
-  // MIND MAP — visual concept map of the text's main ideas
-  // ============================================================================
-  // The backend extracts key concepts (nodes) and relationships (edges) from
-  // the text. Nodes are positioned in a radial layout around a central concept.
-  // Users can drag nodes, click them for details, and view in fullscreen.
-  // ============================================================================
+  const handleTextSelection = useCallback(() => {
+    const selection = window.getSelection();
+    const word = selection.toString().trim();
+    if (!word || word.includes(" ") || word.length < 2) {
+      setWordTooltip(null);
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    setWordTooltip({
+      word,
+      x: rect.left + rect.width / 2,
+      y: rect.top - 10,
+    });
+  }, []);
 
-  // Colour palette for mind map node groups (up to 4 groups)
-  const GROUP_COLORS = [
-    { fill: "#DBEAFE", stroke: "#4A6FA5", text: "#1E40AF" },
-    { fill: "#D1FAE5", stroke: "#059669", text: "#065F46" },
-    { fill: "#FEF3C7", stroke: "#D97706", text: "#92400E" },
-    { fill: "#EDE9FE", stroke: "#7C3AED", text: "#5B21B6" },
-  ];
+  const handleTooltipAdd = useCallback(async (word) => {
+    setWordTooltip(null);
+    window.getSelection().removeAllRanges();
+    if (wordBank.some((w) => w.word.toLowerCase() === word.toLowerCase())) {
+      setWordAddedToast("Already in Word Bank!");
+      setTimeout(() => setWordAddedToast(null), 2000);
+      return;
+    }
+    const newEntry = { word, definition: "Loading...", timestamp: Date.now() };
+    setWordBank((prev) => [newEntry, ...prev]);
+    setWordAddedToast(`"${word}" added!`);
+    setTimeout(() => setWordAddedToast(null), 2500);
+    try {
+      const response = await fetch("http://localhost:8000/define", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ word }),
+      });
+      const data = await response.json();
+      const definition = data.definition || "No definition available.";
+      setWordBank((prev) =>
+        prev.map((w) => (w.word.toLowerCase() === word.toLowerCase() ? { ...w, definition } : w))
+      );
+      saveWordToServer(word, definition);
+    } catch {
+      setWordBank((prev) =>
+        prev.map((w) =>
+          w.word.toLowerCase() === word.toLowerCase()
+            ? { ...w, definition: "Could not load definition." }
+            : w
+        )
+      );
+    }
+  }, [wordBank]);
 
-  /**
-   * handleGenerateMindMap — sends the input text to the /mindmap backend
-   * endpoint and arranges the returned nodes in a radial layout.
-   * The first node is centred; all others orbit around it.
-   */
   const handleGenerateMindMap = async () => {
     if (!inputText.trim()) return;
     setMindMapLoading(true);
     setMindMap(null);
     setSelectedNode(null);
     setShowMindMap(true);
-    setRightPanelTab("mindmap");
+    setMindMapFullscreen(true);
     lexiSpeak(`Let me create a mind map for you, ${userName}. This will show how the ideas connect!`, 0);
     try {
       const response = await fetch("http://localhost:8000/mindmap", {
@@ -1062,13 +702,11 @@ function App() {
       const data = await response.json();
       if (data.nodes && data.nodes.length > 0) {
         setMindMap(data);
-        // Radial layout: center node in middle, children around it
         const cx = 450, cy = 250;
         const positions = {};
         if (data.nodes.length === 1) {
           positions[data.nodes[0].id] = { x: cx, y: cy };
         } else {
-          // First node = center
           positions[data.nodes[0].id] = { x: cx, y: cy };
           const childNodes = data.nodes.slice(1);
           const radius = Math.min(180, 80 + childNodes.length * 18);
@@ -1093,11 +731,6 @@ function App() {
     setMindMapLoading(false);
   };
 
-  /**
-   * svgToViewBox — converts a mouse event's screen coordinates (pixels)
-   * into SVG viewBox coordinates (the mind map's internal coordinate system).
-   * This is needed because the SVG may be scaled/transformed on screen.
-   */
   const svgToViewBox = useCallback((e) => {
     if (!svgRef.current) return { x: 0, y: 0 };
     const svg = svgRef.current;
@@ -1111,19 +744,16 @@ function App() {
     };
   }, []);
 
-  /** handleSvgMouseMove — updates a dragged node's position as mouse moves */
   const handleSvgMouseMove = useCallback((e) => {
     if (!dragNode || !svgRef.current) return;
     const pt = svgToViewBox(e);
     setNodePositions((prev) => ({ ...prev, [dragNode]: { x: pt.x - dragOffset.x, y: pt.y - dragOffset.y } }));
   }, [dragNode, dragOffset, svgToViewBox]);
 
-  /** handleSvgMouseUp — ends the drag operation when mouse button is released */
   const handleSvgMouseUp = useCallback(() => {
     setDragNode(null);
   }, []);
 
-  /** handleNodeMouseDown — starts dragging a mind map node */
   const handleNodeMouseDown = useCallback((e, nodeId) => {
     e.stopPropagation();
     const pt = svgToViewBox(e);
@@ -1135,14 +765,6 @@ function App() {
     setDragNode(nodeId);
   }, [nodePositions, svgToViewBox]);
 
-  // ============================================================================
-  // SIMPLIFY TIMER — shows elapsed time and ETA during simplification
-  // ============================================================================
-  // Tracks how long each simplification takes and uses past runs to estimate
-  // how long the next one will take (stored in localStorage as ms-per-character).
-  // ============================================================================
-
-  /** stopTimer — clears the interval that updates the elapsed time display */
   const stopTimer = () => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
@@ -1150,34 +772,8 @@ function App() {
     }
   };
 
-  /**
-   * estimateMs — estimates how long a simplification will take (in milliseconds).
-   * Uses past timing samples (ms per character) stored in localStorage.
-   * Falls back to a rough default (~25ms/char) on the first run.
-   */
-  const TIMES_KEY = "lexiread_simplify_times";
-  const estimateMs = (chars) => {
-    try {
-      const samples = JSON.parse(localStorage.getItem(TIMES_KEY) || "[]");
-      if (samples.length > 0) {
-        const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
-        return Math.min(20000, Math.max(2000, Math.round(avg * chars)));
-      }
-    } catch {}
-    return Math.min(20000, 4000 + chars * 25);
-  };
+  // estimateMs and recordSample imported from ./utils
 
-  /** recordSample — saves a timing sample after a successful simplification */
-  const recordSample = (chars, ms) => {
-    if (!chars) return;
-    try {
-      const samples = JSON.parse(localStorage.getItem(TIMES_KEY) || "[]");
-      samples.push(ms / chars);
-      localStorage.setItem(TIMES_KEY, JSON.stringify(samples.slice(-5)));
-    } catch {}
-  };
-
-  /** startTimer — begins the elapsed-time counter when simplification starts */
   const startTimer = (eta) => {
     stopTimer();
     startTimeRef.current = Date.now();
@@ -1189,21 +785,10 @@ function App() {
     }, 100);
   };
 
-  /** formatSeconds — converts milliseconds to a human-readable string like "3.2s" */
-  const formatSeconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
+  // formatSeconds imported from ./utils
 
-  // Clean up the timer interval if the component unmounts while a request is in-flight
   useEffect(() => stopTimer, []);
 
-  // ============================================================================
-  // CORE ACTION HANDLERS
-  // ============================================================================
-
-  /**
-   * handleClear — resets the entire app to its initial state.
-   * Stops any playing audio, clears all text, results, summaries,
-   * chunks, mind maps, and quiz data.
-   */
   const handleClear = () => {
     stopKokoroAudio();
     window.speechSynthesis.cancel();
@@ -1223,27 +808,12 @@ function App() {
     setLastDurationMs(null);
   };
 
-  /**
-   * handleSimplify — THE MAIN SIMPLIFICATION FUNCTION.
-   *
-   * This is the core feature of LexiRead. When the user clicks "Simplify Text":
-   * 1. Starts the elapsed-time timer
-   * 2. Sends the input text + target reading level to /simplify endpoint
-   * 3. Receives simplified text, reading grades, and key concepts
-   * 4. Updates the result state (triggers the right panel to show simplified text)
-   * 5. Splits simplified text into chunks for chunked reading mode
-   * 6. Saves the session to history
-   * 7. Records timing sample for future ETA estimates
-   *
-   * Has a 25-second timeout — if the backend takes longer, it aborts.
-   */
   const handleSimplify = async () => {
     if (!inputText.trim()) return;
     setLoading(true);
     startTimer(estimateMs(inputText.length));
     let succeeded = false;
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 25000); // backend answers within ~20s
     setResult(null);
     setSummary(null);
     setChatMessages([]);
@@ -1263,7 +833,6 @@ function App() {
       setResult(data);
       succeeded = response.ok && !!data.simplified_text && !data.note;
 
-      // Save simplification to history
       if (data.simplified_text) {
         addToHistory({
           id: Date.now(),
@@ -1279,12 +848,10 @@ function App() {
         });
       }
 
-      // Store key concepts for spaced repetition
       if (data.key_concepts && data.key_concepts.length > 0) {
         setKeyConcepts(data.key_concepts);
       }
 
-      // Split into chunks for chunked reading
       if (data.simplified_text) {
         const newChunks = splitIntoChunks(data.simplified_text);
         setChunks(newChunks);
@@ -1304,7 +871,7 @@ function App() {
     } catch (error) {
       setResult({
         simplified_text: error.name === "AbortError"
-          ? "This took longer than 20 seconds. Please try again, or try a shorter piece of text."
+          ? "The request was interrupted. Please try again."
           : "Error: Could not connect to the server.",
         original_grade: "N/A",
         simplified_grade: "N/A",
@@ -1314,7 +881,6 @@ function App() {
       });
       lexiSpeak("Oops, something went wrong. Don't worry, let's try again!", 500);
     }
-    clearTimeout(abortTimer);
     const finalMs = Date.now() - startTimeRef.current;
     if (succeeded) recordSample(inputText.length, finalMs);
     stopTimer();
@@ -1323,18 +889,6 @@ function App() {
     setLoading(false);
   };
 
-  /**
-   * handleSimplifyAll — BULK SIMPLIFICATION for large documents/textbooks.
-   *
-   * When the text is too long for a single API call (~2500+ chars):
-   * 1. Splits the text into ~2500-character chunks at paragraph/sentence breaks
-   * 2. Sends each chunk to /simplify one at a time
-   * 3. Shows a progress bar (e.g. "3 of 8 sections")
-   * 4. Combines all simplified chunks back into one result
-   * 5. If a chunk fails, keeps the original text for that section
-   *
-   * If the text is small enough, falls back to regular handleSimplify().
-   */
   const handleSimplifyAll = async () => {
     if (!inputText.trim()) return;
     setLoading(true);
@@ -1345,7 +899,6 @@ function App() {
     setCurrentChunk(0);
     setChunkUnderstood(false);
 
-    // Split text into chunks at paragraph/sentence boundaries (~2500 chars each)
     const rawChunks = [];
     const maxChunkSize = 2500;
     let remaining = inputText;
@@ -1354,19 +907,16 @@ function App() {
         rawChunks.push(remaining);
         break;
       }
-      // Try to split at paragraph break
       let splitAt = remaining.lastIndexOf("\n\n", maxChunkSize);
       if (splitAt < maxChunkSize * 0.4) {
-        // Try sentence break
         splitAt = remaining.lastIndexOf(". ", maxChunkSize);
         if (splitAt < maxChunkSize * 0.4) {
-          // Try any newline
           splitAt = remaining.lastIndexOf("\n", maxChunkSize);
           if (splitAt < maxChunkSize * 0.4) {
-            splitAt = maxChunkSize; // hard split
+            splitAt = maxChunkSize;
           }
         }
-        if (splitAt > 0 && remaining[splitAt] === ".") splitAt += 1; // include the period
+        if (splitAt > 0 && remaining[splitAt] === ".") splitAt += 1;
       }
       rawChunks.push(remaining.substring(0, splitAt).trim());
       remaining = remaining.substring(splitAt).trim();
@@ -1374,7 +924,6 @@ function App() {
 
     const total = rawChunks.length;
     if (total <= 1) {
-      // Small enough for single simplify
       setLoading(false);
       handleSimplify();
       return;
@@ -1403,7 +952,7 @@ function App() {
         if (data.simplified_text) {
           simplifiedParts.push(data.simplified_text);
         } else {
-          simplifiedParts.push(rawChunks[i]); // keep original if simplification fails
+          simplifiedParts.push(rawChunks[i]);
           failed++;
         }
         if (data.key_concepts) {
@@ -1411,14 +960,12 @@ function App() {
         }
       } catch (err) {
         console.error(`Chunk ${i + 1} failed:`, err);
-        simplifiedParts.push(rawChunks[i]); // keep original on error
+        simplifiedParts.push(rawChunks[i]);
         failed++;
       }
     }
 
-    // Combine all simplified sections
     const fullSimplified = simplifiedParts.join("\n\n");
-    // Deduplicate concepts
     const uniqueConcepts = [...new Set(allConcepts)].slice(0, 10);
 
     const combinedResult = {
@@ -1434,13 +981,11 @@ function App() {
     setResult(combinedResult);
     setKeyConcepts(uniqueConcepts);
 
-    // Split into reading chunks
     const newChunks = splitIntoChunks(fullSimplified);
     setChunks(newChunks);
     setCurrentChunk(0);
     setChunkUnderstood(false);
 
-    // Save to history
     addToHistory({
       id: Date.now(),
       title: inputText.substring(0, 40).trim() + (inputText.length > 40 ? "..." : ""),
@@ -1459,19 +1004,6 @@ function App() {
     lexiSpeak(`All done, ${userName}! I've simplified all ${total} sections. ${failed > 0 ? `${failed} sections couldn't be simplified, so I kept the original text for those.` : "Everything went smoothly!"} Go ahead and read through it!`, 500);
   };
 
-  /**
-   * handleFileUpload — handles file uploads (PDF, DOCX, TXT, MD).
-   *
-   * For Markdown (.md) files:
-   *   - Reads the file client-side using file.text()
-   *   - Strips Markdown formatting (headings, bold, links, etc.) to plain text
-   *
-   * For PDF/DOCX/TXT files:
-   *   - Sends to /upload-file backend endpoint
-   *   - Backend extracts text and returns it with word count and reading grade
-   *
-   * After loading, the text appears in the input area ready for simplification.
-   */
   const handleFileUpload = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -1481,28 +1013,26 @@ function App() {
       return;
     }
 
-    // Handle Markdown files client-side — strip formatting to plain text
     if (ext === "md") {
       lexiSpeak(`Reading your Markdown file, ${userName}. Just a moment...`);
       try {
         const rawText = await file.text();
-        // Strip common Markdown syntax to extract readable text
         const plainText = rawText
-          .replace(/^#{1,6}\s+/gm, "")           // headings
-          .replace(/(\*\*|__)(.*?)\1/g, "$2")     // bold
-          .replace(/(\*|_)(.*?)\1/g, "$2")        // italic
-          .replace(/~~(.*?)~~/g, "$1")            // strikethrough
-          .replace(/`{1,3}[^`]*`{1,3}/g, (m) => m.replace(/`/g, "")) // inline code
-          .replace(/```[\s\S]*?```/g, "")         // code blocks
-          .replace(/^\s*[-*+]\s+/gm, "")          // unordered lists
-          .replace(/^\s*\d+\.\s+/gm, "")          // ordered lists
-          .replace(/^\s*>\s+/gm, "")              // blockquotes
-          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")// links — keep text
-          .replace(/!\[([^\]]*)\]\([^)]+\)/g, "") // images — remove
-          .replace(/^\s*---+\s*$/gm, "")          // horizontal rules
-          .replace(/\|.*\|/g, "")                 // table rows
-          .replace(/^\s*[-:]+\s*$/gm, "")         // table separators
-          .replace(/\n{3,}/g, "\n\n")             // collapse blank lines
+          .replace(/^#{1,6}\s+/gm, "")
+          .replace(/(\*\*|__)(.*?)\1/g, "$2")
+          .replace(/(\*|_)(.*?)\1/g, "$2")
+          .replace(/~~(.*?)~~/g, "$1")
+          .replace(/`{1,3}[^`]*`{1,3}/g, (m) => m.replace(/`/g, ""))
+          .replace(/```[\s\S]*?```/g, "")
+          .replace(/^\s*[-*+]\s+/gm, "")
+          .replace(/^\s*\d+\.\s+/gm, "")
+          .replace(/^\s*>\s+/gm, "")
+          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+          .replace(/!\[([^\]]*)\]\([^)]+\)/g, "")
+          .replace(/^\s*---+\s*$/gm, "")
+          .replace(/\|.*\|/g, "")
+          .replace(/^\s*[-:]+\s*$/gm, "")
+          .replace(/\n{3,}/g, "\n\n")
           .trim();
         const wordCount = plainText.split(/\s+/).filter(Boolean).length;
         setInputText(plainText);
@@ -1557,13 +1087,6 @@ function App() {
     }
   };
 
-  // ── QUIZ GENERATOR — comprehension questions from the text ────────────
-  /**
-   * handleGenerateQuiz — sends text to /generate-quiz endpoint to create
-   * multiple-choice comprehension questions.
-   * Uses simplified text if available, otherwise the original input.
-   * Limits text to 3000 chars and generates 5 questions.
-   */
   const handleGenerateQuiz = async () => {
     const text = result?.simplified_text || inputText;
     if (!text.trim()) {
@@ -1572,10 +1095,10 @@ function App() {
     }
     setQuizLoading(true);
     setShowQuiz(true);
+    setShowQuizOverlay(true);
     setQuizSubmitted(false);
     setQuizAnswers({});
     setQuizScore(0);
-    setRightPanelTab("quiz");
     lexiSpeak(`Creating a quiz for you, ${userName}! Let's test your understanding.`);
     try {
       const response = await fetch("http://localhost:8000/generate-quiz", {
@@ -1597,16 +1120,11 @@ function App() {
     setQuizLoading(false);
   };
 
-  /** handleQuizAnswer — records which option the user selected for a question */
   const handleQuizAnswer = (questionIndex, optionIndex) => {
     if (quizSubmitted) return;
     setQuizAnswers((prev) => ({ ...prev, [questionIndex]: optionIndex }));
   };
 
-  /**
-   * handleSubmitQuiz — grades the quiz by comparing user answers to correct ones.
-   * Shows score and Lexi gives feedback based on percentage correct.
-   */
   const handleSubmitQuiz = () => {
     let correct = 0;
     quizQuestions.forEach((q, i) => {
@@ -1621,12 +1139,6 @@ function App() {
     else lexiSpeak(`You got ${correct} out of ${quizQuestions.length}. That's okay, ${userName}! Read through the explanations and try again.`);
   };
 
-  // ── MULTI-LEVEL SIMPLIFICATION — mild/moderate/maximum versions ───────
-  /**
-   * handleMultiLevelSimplify — sends text to /simplify-multi endpoint which
-   * returns three versions: mild (minor changes), moderate (clear simplification),
-   * and maximum (very simple language). User can switch between tabs to compare.
-   */
   const handleMultiLevelSimplify = async () => {
     const text = inputText.trim();
     if (!text) {
@@ -1635,7 +1147,6 @@ function App() {
     }
     setMultiLevelLoading(true);
     setShowMultiLevel(true);
-    setRightPanelTab("concepts");
     lexiSpeak(`Simplifying at three levels for you, ${userName}...`);
     try {
       const response = await fetch("http://localhost:8000/simplify-multi", {
@@ -1658,15 +1169,6 @@ function App() {
     setMultiLevelLoading(false);
   };
 
-  // ============================================================================
-  // KOKORO TTS — Text-to-Speech using the Kokoro WASM engine
-  // ============================================================================
-  // Kokoro is a high-quality TTS engine (~50MB WASM model) that runs entirely
-  // in the browser. It is used ONLY for the "Read Aloud" button (speakText).
-  // Lexi's voice uses the lightweight Web Speech API instead.
-  // ============================================================================
-
-  /** stopKokoroAudio — stops any currently playing Kokoro audio and cleans up */
   const stopKokoroAudio = () => {
     if (currentAudioRef.current) {
       currentAudioRef.current.pause();
@@ -1680,21 +1182,8 @@ function App() {
     setSpeaking(false);
   };
 
-  const currentUrlRef = useRef(null); // Blob URL for main TTS audio (for cleanup)
+  const currentUrlRef = useRef(null);
 
-  /**
-   * speakText — THE MAIN "READ ALOUD" FUNCTION (uses Kokoro TTS).
-   *
-   * This is the high-quality text-to-speech function triggered by the green
-   * "Read Aloud" button. It:
-   * 1. Stops any currently playing audio
-   * 2. Loads the Kokoro WASM model (first call takes a few seconds)
-   * 3. Generates audio using the "bf_emma" British English voice
-   * 4. Creates a Blob URL and plays it through an Audio element
-   * 5. Cleans up the Blob URL when playback finishes
-   *
-   * @param {string} text - The text to speak aloud
-   */
   const speakText = async (text) => {
     if (!text) return;
     stopKokoroAudio();
@@ -1730,7 +1219,6 @@ function App() {
     } catch (err) {
       console.error("Kokoro TTS error:", err);
       setTtsLoading(false);
-      // Fallback to Web Speech API
       window.speechSynthesis.cancel();
       try {
         const utterance = new SpeechSynthesisUtterance(text);
@@ -1742,11 +1230,6 @@ function App() {
     }
   };
 
-  /**
-   * handleSpeak — toggles the "Read Aloud" button.
-   * If already speaking, stops playback. Otherwise, reads the simplified text
-   * (or current chunk in chunked mode) aloud using Kokoro TTS.
-   */
   const handleSpeak = () => {
     if (!result || !result.simplified_text) return;
     if (speaking) {
@@ -1757,16 +1240,41 @@ function App() {
     speakText(textToSpeak);
   };
 
-  // ── Q&A CHAT — ask questions about the loaded text ──────────────────────
-  /**
-   * handleAskQuestion — sends the user's question + original text to /ask
-   * endpoint. The AI answers based on the document content, and Lexi reads
-   * the answer aloud.
-   */
   const handleAskQuestion = async () => {
     if (!chatInput.trim() || !inputText.trim()) return;
     const question = chatInput.trim();
+    const lowerQ = question.toLowerCase();
     setChatInput("");
+
+    const isMindMap = /mind\s*map|concept\s*map|visuali[sz]e.*ideas|show.*connections/i.test(question);
+    const isQuiz = /quiz|test\s*me|test\s*my|check\s*my\s*understanding/i.test(question);
+    const isSummary = /summar|sum\s*this\s*up|give\s*me.*summary|tldr|brief\s*overview|shorten/i.test(question);
+    const isMultiLevel = /multi.?level|different\s*levels|all\s*levels|simplif.*levels/i.test(question);
+
+    if (isMindMap) {
+      setChatMessages((prev) => [...prev, { role: "user", text: question }]);
+      setChatMessages((prev) => [...prev, { role: "assistant", text: "Generating a visual mind map for you now! 🗺️" }]);
+      handleGenerateMindMap();
+      return;
+    }
+    if (isQuiz) {
+      setChatMessages((prev) => [...prev, { role: "user", text: question }]);
+      setChatMessages((prev) => [...prev, { role: "assistant", text: "Creating a quiz to test your understanding! 📝" }]);
+      handleGenerateQuiz();
+      return;
+    }
+    if (isSummary) {
+      setChatMessages((prev) => [...prev, { role: "user", text: question }]);
+      handleSummarise();
+      return;
+    }
+    if (isMultiLevel) {
+      setChatMessages((prev) => [...prev, { role: "user", text: question }]);
+      setChatMessages((prev) => [...prev, { role: "assistant", text: "Generating multi-level simplified versions for you! 📚" }]);
+      handleMultiLevelSimplify();
+      return;
+    }
+
     setChatMessages((prev) => [...prev, { role: "user", text: question }]);
     setChatLoading(true);
     lexiSpeak(`Good question, ${userName}! Let me find the answer for you.`, 0);
@@ -1792,7 +1300,6 @@ function App() {
     setChatLoading(false);
   };
 
-  /** handleChatKeyDown — sends the question when user presses Enter */
   const handleChatKeyDown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -1800,16 +1307,12 @@ function App() {
     }
   };
 
-  // ── SUMMARY — AI-generated summary of the loaded text ────────────────
-  /**
-   * handleSummarise — sends the input text to /summarise endpoint.
-   * Returns a condensed summary with reading level information.
-   */
   const handleSummarise = async () => {
     if (!inputText.trim()) return;
     setSummaryLoading(true);
     setSummary(null);
-    setRightPanelTab("summary");
+    setChatMessages((prev) => [...prev, { role: "user", text: "Summarise this text for me" }]);
+    setChatLoading(true);
     lexiSpeak(`Let me create a short summary for you, ${userName}!`, 0);
     try {
       const response = await fetch("http://localhost:8000/summarise", {
@@ -1819,21 +1322,16 @@ function App() {
       });
       const data = await response.json();
       setSummary(data);
+      setChatMessages((prev) => [...prev, { role: "assistant", text: data.summary }]);
       lexiSpeak(`Here's a quick summary, ${userName}. This captures the main ideas in just a few sentences!`, 500);
     } catch (error) {
       setSummary({ summary: "Error: Could not connect to the server.", reading_level: 0, grade: "N/A" });
+      setChatMessages((prev) => [...prev, { role: "assistant", text: "Sorry, I couldn't generate a summary right now. Please try again." }]);
     }
     setSummaryLoading(false);
+    setChatLoading(false);
   };
 
-  // ============================================================================
-  // COMPUTED STYLES
-  // ============================================================================
-  // These style objects are applied to reading areas throughout the app.
-  // They change dynamically based on the user's accessibility settings.
-  // ============================================================================
-
-  /** readableStyle — the main text style applied to all reading areas */
   const readableStyle = {
     fontSize: `${fontSize}px`,
     letterSpacing: `${letterSpacing}em`,
@@ -1843,9 +1341,8 @@ function App() {
     maxWidth: "70ch",
   };
 
-  const rulerBandHeight = fontSize * lineHeight * 2; // Height of the reading ruler highlight band
+  const rulerBandHeight = fontSize * lineHeight * 2;
 
-  /** handleResetProfile — clears saved profile and restarts the onboarding wizard */
   const handleResetProfile = () => {
     localStorage.removeItem("lexiread_profile");
     setUserProfile(null);
@@ -1855,189 +1352,23 @@ function App() {
     lexiSpeak("No worries! Let's set things up again. What's your name?", 500);
   };
 
-  /**
-   * highlightConcepts — wraps key concept words in the text with coloured
-   * highlight spans so they visually stand out in the simplified text.
-   * Used to show the user which words are important key concepts.
-   */
-  const highlightConcepts = (text, concepts) => {
-    if (!concepts || concepts.length === 0 || !text) return [text];
-    // Build a regex matching any concept (case-insensitive, whole word)
-    const escaped = concepts.map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    const regex = new RegExp(`\\b(${escaped.join('|')})\\b`, 'gi');
-    const parts = [];
-    let lastIndex = 0;
-    let match;
-    while ((match = regex.exec(text)) !== null) {
-      if (match.index > lastIndex) {
-        parts.push(text.slice(lastIndex, match.index));
-      }
-      parts.push(
-        <span key={match.index} style={{
-          backgroundColor: "#FDE8E8", color: "#C53030",
-          padding: "1px 6px", borderRadius: "4px", fontWeight: "500",
-          fontSize: "inherit",
-        }}>
-          {match[0]}
-        </span>
-      );
-      lastIndex = regex.lastIndex;
-    }
-    if (lastIndex < text.length) {
-      parts.push(text.slice(lastIndex));
-    }
-    return parts.length > 0 ? parts : [text];
-  };
+  // highlightConcepts imported from ./utils
 
-  // Word count (memoized so it doesn't recalculate on every render)
   const wordCount = React.useMemo(() => inputText ? inputText.split(/\s+/).filter(Boolean).length : 0, [inputText]);
-  const subjectLabel = userProfile?.subject || "General"; // User's subject from onboarding
+  const subjectLabel = userProfile?.subject || "General";
 
-  const fileInputRef = useRef(null); // Hidden file input element for the Upload button
-
-  // ============================================================================
-  // JSX RENDER — The visual layout of the entire app
-  // ============================================================================
-  // The app is structured as:
-  //   1. CSS Animations (keyframes for pulse, slide effects)
-  //   2. Top Navigation Bar (logo, view tabs, action buttons)
-  //   3. Main Content Area (changes based on currentView):
-  //      - "reader" → Left panel (original text) + Right panel (simplified text)
-  //                    + Bottom panel (tabs: summary, quiz, mind map, concepts)
-  //      - "settings" → Accessibility controls (font size, spacing, colours, etc.)
-  //      - "history" → List of past reading sessions
-  //   4. Lexi AI Companion (floating bubble in bottom-left corner)
-  //   5. Overlays: Onboarding wizard, tutorial walkthrough, word bank,
-  //                 mind map fullscreen, sentence simplification popup
-  // ============================================================================
+  const fileInputRef = useRef(null);
 
   return (
     <div style={{ minHeight: "100vh", backgroundColor: theme.bg, color: theme.text, transition: "background-color 0.3s ease, color 0.3s ease", fontFamily }}>
 
-      {/* ================================================================== */}
-      {/* LOGIN / REGISTER PAGE — shown when user is not authenticated       */}
-      {/* ================================================================== */}
       {!authUser && (
-        <div style={{
-          minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center",
-          background: "linear-gradient(135deg, #EEF2FF 0%, #E0E7FF 50%, #C7D2FE 100%)",
-          padding: "20px",
-        }}>
-          <div style={{
-            width: "100%", maxWidth: "420px", backgroundColor: "#FFFFFF",
-            borderRadius: "20px", padding: "40px 36px",
-            boxShadow: "0 20px 60px rgba(74,111,165,0.15), 0 4px 16px rgba(0,0,0,0.06)",
-          }}>
-            {/* Logo and title */}
-            <div style={{ textAlign: "center", marginBottom: "32px" }}>
-              <div style={{ fontSize: "42px", marginBottom: "8px" }}>📖</div>
-              <h1 style={{ fontSize: "28px", fontWeight: "700", color: "#1E293B", margin: "0 0 4px 0" }}>LexiRead</h1>
-              <p style={{ fontSize: "14px", color: "#64748B", margin: 0 }}>AI-Powered Reading Assistant for Dyslexia</p>
-            </div>
-
-            {/* Tab toggle — Login / Register */}
-            <div style={{
-              display: "flex", borderRadius: "10px", backgroundColor: "#F1F5F9",
-              padding: "4px", marginBottom: "24px",
-            }}>
-              {["login", "register"].map((tab) => (
-                <button key={tab} onClick={() => { setAuthView(tab); setAuthError(""); }} style={{
-                  flex: 1, padding: "10px", borderRadius: "8px", border: "none",
-                  fontSize: "14px", fontWeight: "600", cursor: "pointer",
-                  backgroundColor: authView === tab ? "#FFFFFF" : "transparent",
-                  color: authView === tab ? "#4A6FA5" : "#94A3B8",
-                  boxShadow: authView === tab ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
-                  transition: "all 0.2s ease",
-                }}>
-                  {tab === "login" ? "Sign In" : "Create Account"}
-                </button>
-              ))}
-            </div>
-
-            {/* Auth form */}
-            <form onSubmit={(e) => {
-              e.preventDefault();
-              const formData = new FormData(e.target);
-              const email = formData.get("email");
-              const password = formData.get("password");
-              if (authView === "register") {
-                const name = formData.get("displayName");
-                handleRegister(email, password, name);
-              } else {
-                handleLogin(email, password);
-              }
-            }}>
-              {/* Name field — only for registration */}
-              {authView === "register" && (
-                <div style={{ marginBottom: "16px" }}>
-                  <label style={{ display: "block", fontSize: "13px", fontWeight: "600", color: "#475569", marginBottom: "6px" }}>
-                    Your Name
-                  </label>
-                  <input name="displayName" type="text" required placeholder="e.g. Manish" style={{
-                    width: "100%", padding: "12px 14px", borderRadius: "10px",
-                    border: "1.5px solid #E2E8F0", fontSize: "15px", outline: "none",
-                    transition: "border-color 0.2s", boxSizing: "border-box",
-                  }} onFocus={(e) => e.target.style.borderColor = "#4A6FA5"}
-                     onBlur={(e) => e.target.style.borderColor = "#E2E8F0"} />
-                </div>
-              )}
-
-              {/* Email field */}
-              <div style={{ marginBottom: "16px" }}>
-                <label style={{ display: "block", fontSize: "13px", fontWeight: "600", color: "#475569", marginBottom: "6px" }}>
-                  Email Address
-                </label>
-                <input name="email" type="email" required placeholder="you@example.com" style={{
-                  width: "100%", padding: "12px 14px", borderRadius: "10px",
-                  border: "1.5px solid #E2E8F0", fontSize: "15px", outline: "none",
-                  transition: "border-color 0.2s", boxSizing: "border-box",
-                }} onFocus={(e) => e.target.style.borderColor = "#4A6FA5"}
-                   onBlur={(e) => e.target.style.borderColor = "#E2E8F0"} />
-              </div>
-
-              {/* Password field */}
-              <div style={{ marginBottom: "20px" }}>
-                <label style={{ display: "block", fontSize: "13px", fontWeight: "600", color: "#475569", marginBottom: "6px" }}>
-                  Password
-                </label>
-                <input name="password" type="password" required placeholder={authView === "register" ? "At least 6 characters" : "Enter your password"} minLength={authView === "register" ? 6 : 1} style={{
-                  width: "100%", padding: "12px 14px", borderRadius: "10px",
-                  border: "1.5px solid #E2E8F0", fontSize: "15px", outline: "none",
-                  transition: "border-color 0.2s", boxSizing: "border-box",
-                }} onFocus={(e) => e.target.style.borderColor = "#4A6FA5"}
-                   onBlur={(e) => e.target.style.borderColor = "#E2E8F0"} />
-              </div>
-
-              {/* Error message */}
-              {authError && (
-                <div style={{
-                  padding: "10px 14px", borderRadius: "8px", marginBottom: "16px",
-                  backgroundColor: "#FEF2F2", color: "#DC2626", fontSize: "13px",
-                  border: "1px solid #FECACA",
-                }}>
-                  {authError}
-                </div>
-              )}
-
-              {/* Submit button */}
-              <button type="submit" disabled={authLoading} style={{
-                width: "100%", padding: "14px", borderRadius: "10px", border: "none",
-                fontSize: "15px", fontWeight: "600", cursor: authLoading ? "wait" : "pointer",
-                backgroundColor: "#4A6FA5", color: "#FFFFFF",
-                opacity: authLoading ? 0.7 : 1, transition: "opacity 0.2s",
-              }}>
-                {authLoading ? "Please wait..." : (authView === "login" ? "Sign In" : "Create Account")}
-              </button>
-            </form>
-
-            {/* Footer text */}
-            <p style={{ textAlign: "center", fontSize: "12px", color: "#94A3B8", marginTop: "20px" }}>
-              {authView === "login"
-                ? "Your word bank, settings, and history are saved to your account."
-                : "Create an account to save your progress across devices."}
-            </p>
-          </div>
-        </div>
+        <LoginPage
+          authView={authView} setAuthView={setAuthView}
+          authError={authError} setAuthError={setAuthError}
+          authLoading={authLoading}
+          handleLogin={handleLogin} handleRegister={handleRegister}
+        />
       )}
 
       {/* ================================================================== */}
@@ -2056,6 +1387,10 @@ function App() {
         @keyframes slideUp {
           from { transform: translateY(20px); opacity: 0; }
           to { transform: translateY(0); opacity: 1; }
+        }
+        @keyframes fadeIn {
+          from { opacity: 0; transform: translate(-50%, -100%) scale(0.95); }
+          to { opacity: 1; transform: translate(-50%, -100%) scale(1); }
         }
         input[type="range"] {
           -webkit-appearance: none;
@@ -2156,222 +1491,20 @@ function App() {
       <input ref={fileInputRef} type="file" accept=".pdf,.docx,.txt,.md" onChange={handleFileUpload} style={{ display: "none" }} />
 
       {/* ==================== ONBOARDING WIZARD ==================== */}
-      {/* First-time user setup — collects name, age, study level, subject, and reading problems.
-          Appears as a full-screen overlay on the user's very first visit. */}
-      {showOnboarding && (
-        <div style={{
-          position: "fixed", inset: 0, backgroundColor: "rgba(15,23,42,0.6)",
-          backdropFilter: "blur(8px)", WebkitBackdropFilter: "blur(8px)",
-          display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000,
-        }}>
-          <div style={{
-            backgroundColor: "#FFFFFF", borderRadius: "20px", padding: "48px",
-            maxWidth: "480px", width: "90%", boxShadow: "0 24px 48px -12px rgba(0,0,0,0.25)",
-            textAlign: "center",
-          }}>
-            {/* Progress dots */}
-            <div style={{ display: "flex", justifyContent: "center", gap: "6px", marginBottom: "32px" }}>
-              {onboardingSteps.map((_, i) => (
-                <div key={i} style={{
-                  width: i <= onboardingStep ? "20px" : "8px", height: "8px", borderRadius: "4px",
-                  backgroundColor: i <= onboardingStep ? "#4A6FA5" : "#E5E7EB",
-                  transition: "all 0.3s ease",
-                }} />
-              ))}
-            </div>
+      <OnboardingWizard
+        showOnboarding={showOnboarding} onboardingStep={onboardingStep}
+        onboardingData={onboardingData} setOnboardingData={setOnboardingData}
+        handleOnboardingNext={handleOnboardingNext}
+        handleOnboardingProblemToggle={handleOnboardingProblemToggle}
+        onboardingSteps={onboardingSteps} lexiSpeaking={lexiSpeaking}
+        READING_PROBLEMS={READING_PROBLEMS}
+      />
 
-            {/* Lexi avatar */}
-            <div style={{
-              width: "64px", height: "64px", borderRadius: "16px",
-              background: "linear-gradient(135deg, #4A6FA5, #6B8FBF)", margin: "0 auto 24px",
-              display: "flex", alignItems: "center", justifyContent: "center",
-              fontSize: "32px",
-              boxShadow: "0 4px 12px rgba(74,111,165,0.3)",
-              animation: lexiSpeaking ? "pulse 1.5s infinite" : "none",
-            }}>
-              {lexiSpeaking ? "🗣️" : "📖"}
-            </div>
-
-            <h2 style={{ fontSize: "22px", fontWeight: "700", color: "#0F172A", marginBottom: "8px", letterSpacing: "-0.02em" }}>
-              {onboardingSteps[onboardingStep].question}
-            </h2>
-            <p style={{ fontSize: "14px", color: "#94A3B8", marginBottom: "24px" }}>
-              Step {onboardingStep + 1} of {onboardingSteps.length}
-            </p>
-
-            {/* Input based on type */}
-            {onboardingSteps[onboardingStep].type === "text" && (
-              <input
-                type="text"
-                value={onboardingData[onboardingSteps[onboardingStep].field]}
-                onChange={(e) => setOnboardingData(prev => ({
-                  ...prev,
-                  [onboardingSteps[onboardingStep].field]: e.target.value,
-                }))}
-                onKeyDown={(e) => e.key === "Enter" && handleOnboardingNext()}
-                placeholder={onboardingSteps[onboardingStep].placeholder}
-                autoFocus
-                style={{
-                  width: "100%", padding: "14px 16px", fontSize: "16px", border: "1.5px solid #E2E8F0",
-                  borderRadius: "10px", textAlign: "center", outline: "none",
-                  boxSizing: "border-box", transition: "border-color 0.2s",
-                  backgroundColor: "#F8FAFC",
-                }}
-              />
-            )}
-
-            {onboardingSteps[onboardingStep].type === "select" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                {onboardingSteps[onboardingStep].options.map((opt) => (
-                  <button key={opt} onClick={() => setOnboardingData(prev => ({ ...prev, studyLevel: opt }))} style={{
-                    padding: "12px 16px", borderRadius: "10px", fontSize: "15px", fontWeight: "500",
-                    border: onboardingData.studyLevel === opt ? "1.5px solid #4A6FA5" : "1.5px solid #E2E8F0",
-                    backgroundColor: onboardingData.studyLevel === opt ? "#EFF6FF" : "#FFFFFF",
-                    color: onboardingData.studyLevel === opt ? "#1E40AF" : "#475569",
-                    cursor: "pointer", transition: "all 0.15s ease",
-                  }}>
-                    {opt}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {onboardingSteps[onboardingStep].type === "checklist" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: "10px", textAlign: "left" }}>
-                {READING_PROBLEMS.map((prob) => (
-                  <label key={prob.id} onClick={() => handleOnboardingProblemToggle(prob.id)} style={{
-                    padding: "12px 16px", borderRadius: "10px", fontSize: "15px",
-                    border: onboardingData.problems.includes(prob.id) ? "1.5px solid #4A6FA5" : "1.5px solid #E2E8F0",
-                    backgroundColor: onboardingData.problems.includes(prob.id) ? "#EFF6FF" : "#FFFFFF",
-                    cursor: "pointer", display: "flex", alignItems: "center", gap: "12px",
-                    transition: "all 0.15s ease",
-                  }}>
-                    <div style={{
-                      width: "20px", height: "20px", borderRadius: "6px", flexShrink: 0,
-                      border: onboardingData.problems.includes(prob.id) ? "none" : "1.5px solid #CBD5E1",
-                      backgroundColor: onboardingData.problems.includes(prob.id) ? "#4A6FA5" : "transparent",
-                      display: "flex", alignItems: "center", justifyContent: "center",
-                      color: "white", fontSize: "12px", fontWeight: "bold",
-                      transition: "all 0.15s ease",
-                    }}>
-                      {onboardingData.problems.includes(prob.id) ? "✓" : ""}
-                    </div>
-                    <span style={{ color: "#475569" }}>{prob.label}</span>
-                  </label>
-                ))}
-              </div>
-            )}
-
-            {/* Next button */}
-            <button onClick={handleOnboardingNext} style={{
-              marginTop: "24px", padding: "12px 40px", borderRadius: "10px",
-              backgroundColor: "#4A6FA5", color: "white", fontSize: "15px",
-              fontWeight: "600", border: "none", cursor: "pointer",
-              opacity: (onboardingSteps[onboardingStep].type === "text" && !onboardingData[onboardingSteps[onboardingStep].field].trim()) ? 0.4 : 1,
-              transition: "all 0.2s ease",
-              boxShadow: "0 2px 8px rgba(74,111,165,0.3)",
-            }}>
-              {onboardingStep === onboardingSteps.length - 1 ? "Get Started" : "Continue"}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== TUTORIAL OVERLAY ==================== */}
-      {/* Step-by-step feature walkthrough — shown after onboarding completes.
-          Each step explains one feature with Lexi voiceover. Can be replayed
-          from Settings by clicking the "Tutorial" button. */}
-      {showTutorial && (
-        <div style={{
-          position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
-          backgroundColor: "rgba(15,23,42,0.6)", zIndex: 9999,
-          backdropFilter: "blur(8px)", WebkitBackdropFilter: "blur(8px)",
-          display: "flex", alignItems: "center", justifyContent: "center",
-          padding: "20px",
-        }}>
-          <div style={{
-            backgroundColor: "#FFFFFF", borderRadius: "20px", padding: "40px",
-            maxWidth: "480px", width: "100%", textAlign: "center",
-            boxShadow: "0 24px 48px -12px rgba(0,0,0,0.25)",
-            animation: "slideUp 0.3s ease-out",
-          }}>
-            {/* Progress dots */}
-            <div style={{ display: "flex", justifyContent: "center", gap: "6px", marginBottom: "24px" }}>
-              {tutorialSteps.map((_, i) => (
-                <div key={i} style={{
-                  width: i === tutorialStep ? "24px" : "8px", height: "8px",
-                  borderRadius: "4px", transition: "all 0.3s",
-                  backgroundColor: i <= tutorialStep ? "#4A6FA5" : "#E5E7EB",
-                }} />
-              ))}
-            </div>
-
-            {/* Icon */}
-            <div style={{ fontSize: "56px", marginBottom: "16px" }}>
-              {tutorialSteps[tutorialStep].icon}
-            </div>
-
-            {/* Title */}
-            <h2 style={{ fontSize: "20px", fontWeight: "700", color: "#0F172A", margin: "0 0 12px 0", letterSpacing: "-0.02em" }}>
-              {tutorialSteps[tutorialStep].title}
-            </h2>
-
-            {/* Description */}
-            <p style={{ fontSize: "15px", color: "#64748B", lineHeight: "1.7", margin: "0 0 28px 0" }}>
-              {tutorialSteps[tutorialStep].description}
-            </p>
-
-            {/* Step counter */}
-            <p style={{ fontSize: "13px", color: "#94A3B8", marginBottom: "20px" }}>
-              {tutorialStep + 1} of {tutorialSteps.length}
-            </p>
-
-            {/* Buttons */}
-            <div style={{ display: "flex", justifyContent: "center", gap: "12px" }}>
-              {tutorialStep > 0 && (
-                <button onClick={() => { const s = tutorialStep - 1; setTutorialStep(s); if (tutorialSteps[s].lexiSays) lexiSpeak(tutorialSteps[s].lexiSays); }} style={{
-                  padding: "10px 24px", borderRadius: "8px",
-                  backgroundColor: "#F1F5F9", color: "#475569", fontSize: "14px",
-                  fontWeight: "600", border: "none", cursor: "pointer",
-                }}>
-                  ← Back
-                </button>
-              )}
-              {tutorialStep < tutorialSteps.length - 1 ? (
-                <button onClick={() => { const s = tutorialStep + 1; setTutorialStep(s); if (tutorialSteps[s].lexiSays) lexiSpeak(tutorialSteps[s].lexiSays); }} style={{
-                  padding: "10px 28px", borderRadius: "8px",
-                  backgroundColor: "#4A6FA5", color: "white", fontSize: "14px",
-                  fontWeight: "600", border: "none", cursor: "pointer",
-                  boxShadow: "0 2px 8px rgba(74,111,165,0.3)",
-                }}>
-                  Next →
-                </button>
-              ) : (
-                <button onClick={() => { setShowTutorial(false); lexiSpeak(`Let's go! Paste some text or upload a file to get started.`); }} style={{
-                  padding: "10px 28px", borderRadius: "8px",
-                  backgroundColor: "#4A6FA5", color: "white", fontSize: "14px",
-                  fontWeight: "600", border: "none", cursor: "pointer",
-                  boxShadow: "0 2px 8px rgba(74,111,165,0.3)",
-                }}>
-                  Start Using LexiRead
-                </button>
-              )}
-            </div>
-
-            {/* Skip link */}
-            {tutorialStep < tutorialSteps.length - 1 && (
-              <button onClick={() => { setShowTutorial(false); lexiSpeak(`No problem! Start by pasting some text or uploading a file.`); }}
-                style={{
-                  marginTop: "16px", background: "none", border: "none",
-                  color: "#9CA3AF", fontSize: "14px", cursor: "pointer",
-                  textDecoration: "underline",
-                }}>
-                Skip tutorial
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+      <TutorialOverlay
+        showTutorial={showTutorial} setShowTutorial={setShowTutorial}
+        tutorialStep={tutorialStep} setTutorialStep={setTutorialStep}
+        tutorialSteps={tutorialSteps} lexiSpeak={lexiSpeak}
+      />
 
       {/* ==================== LEXI FLOATING BUBBLE ==================== */}
       {/* The Lexi AI companion appears as a speech bubble in the bottom-right
@@ -2582,6 +1715,30 @@ function App() {
                       ) : (
                         <><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</>
                       )}
+                    </button>
+                  )}
+                  {inputText && (
+                    <button onClick={() => {
+                      setInputText("");
+                      setResult(null);
+                      setSummary(null);
+                      setChunks([]);
+                      setCurrentChunk(0);
+                      setMultiLevelData(null);
+                      setMindMap(null);
+                      setQuizQuestions([]);
+                      setChatMessages([]);
+                      stopKokoroAudio();
+                    }} title="Clear text" style={{
+                      display: "flex", alignItems: "center", justifyContent: "center", gap: "5px",
+                      padding: "5px 12px", borderRadius: "8px",
+                      border: themeIndex === 5 ? "1.5px solid #3A3A4C" : "1.5px solid #CBD5E1",
+                      backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#F8FAFC",
+                      color: themeIndex === 5 ? "#A0A0B0" : "#475569",
+                      cursor: "pointer", transition: "all 0.2s ease",
+                      fontSize: "12px", fontWeight: "600",
+                    }}>
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>Clear
                     </button>
                   )}
                 </div>
@@ -2840,10 +1997,10 @@ function App() {
                       </button>
                     )}
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                     {result?.simplified_grade && (
                       <span style={{ fontSize: "11px", fontWeight: "600", color: "#94A3B8", letterSpacing: "0.08em", textTransform: "uppercase" }}>
-                        Grade: {result.simplified_grade}
+                        {result.simplified_grade}
                       </span>
                     )}
                     {lastDurationMs && (
@@ -2887,6 +2044,7 @@ function App() {
                           onMouseMove={handleRulerMouseMove}
                           onMouseLeave={handleRulerMouseLeave}
                           onDoubleClick={handleWordDoubleClick}
+                          onMouseUp={handleTextSelection}
                           style={{ ...readableStyle, position: "relative", cursor: "text",
                             backgroundColor: themeIndex === 5 ? "#2A2A3C" : readingBgColor,
                             border: "1.5px solid #E2E8F0", borderRadius: "12px", padding: "20px",
@@ -2965,11 +2123,13 @@ function App() {
                         </div>
                       ) : (
                       /* READ MODE: normal display */
+                      <>
                       <div
                         ref={simplifiedRef}
                         onMouseMove={handleRulerMouseMove}
                         onMouseLeave={handleRulerMouseLeave}
                         onDoubleClick={handleWordDoubleClick}
+                        onMouseUp={handleTextSelection}
                         style={{ ...readableStyle, position: "relative", cursor: "text",
                           backgroundColor: themeIndex === 5 ? "#2A2A3C" : readingBgColor,
                           border: "1.5px solid #E2E8F0", borderRadius: "12px", padding: "20px",
@@ -2988,6 +2148,11 @@ function App() {
                           </p>
                         ))}
                       </div>
+                      {/* Hint: select words to add to word bank */}
+                      <p style={{ fontSize: "11px", color: "#94A3B8", marginTop: "8px", marginBottom: 0, textAlign: "center" }}>
+                        💡 Select any word to add it to your Word Bank
+                      </p>
+                      </>
                       )
                     )}
 
@@ -3097,988 +2262,350 @@ function App() {
             )}
           </div>
 
-          {/* BOTTOM: Tabbed Panel (Summary, Concepts, Ask, Quiz, Mind Map, Words) */}
-          {(result || summary || quizQuestions.length > 0 || mindMap || wordBank.length > 0 || multiLevelData) && (
-            <div style={{
-              borderTop: "1px solid #E2E8F0",
-              backgroundColor: themeIndex === 5 ? "#1A1A2E" : "#FFFFFF",
-              maxHeight: "300px", display: "flex", flexDirection: "column",
-              flexShrink: 0,
-            }}>
-              {/* Panel Tabs */}
-              <div style={{
-                display: "flex", borderBottom: "1px solid #E2E8F0",
-                overflowX: "auto", flexShrink: 0,
-              }}>
-                {[
-                  { id: "summary", label: "Summary" },
-                  { id: "concepts", label: "Concepts" },
-                  { id: "ask", label: "Ask" },
-                  { id: "quiz", label: "Quiz" },
-                  { id: "mindmap", label: "Mind Map" },
-                  { id: "wordbank", label: `Words${wordBank.length > 0 ? ` (${wordBank.length})` : ""}` },
-                ].map((tab) => (
-                  <button key={tab.id}
-                    className={`right-tab ${rightPanelTab === tab.id ? "active" : ""}`}
-                    onClick={() => setRightPanelTab(tab.id)}
-                    style={{
-                      color: rightPanelTab === tab.id ? (themeIndex === 5 ? "#E0E0E0" : "#1E293B") : (themeIndex === 5 ? "#6B7280" : "#94A3B8"),
-                      borderBottomColor: rightPanelTab === tab.id ? "#4A6FA5" : "transparent",
-                    }}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* Panel Content */}
-              <div style={{ flex: 1, overflowY: "auto", padding: "16px 24px" }}>
-
-                {/* SUMMARY TAB */}
-                {rightPanelTab === "summary" && (
-                  <div>
-                    {!inputText.trim() && (
-                      <p style={{ fontSize: "13px", color: "#94A3B8", lineHeight: 1.6 }}>
-                        Load some text to generate a summary.
-                      </p>
-                    )}
-                    {inputText.trim() && !summary && !summaryLoading && (
-                      <button onClick={handleSummarise} style={{
-                        padding: "10px 20px", borderRadius: "8px",
-                        backgroundColor: "#4A6FA5", color: "white",
-                        border: "none", cursor: "pointer", fontSize: "13px", fontWeight: "600",
-                      }}>
-                        Generate Summary
-                      </button>
-                    )}
-                    {summaryLoading && (
-                      <p style={{ fontSize: "13px", color: "#94A3B8", fontStyle: "italic" }}>Generating summary...</p>
-                    )}
-                    {summary && (
-                      <div style={{ display: "flex", gap: "24px" }}>
-                        <p style={{ flex: 1, fontSize: "14px", color: theme.text, lineHeight: 1.7, margin: 0 }}>
-                          {summary.summary}
-                        </p>
-                        {result?.key_concepts && result.key_concepts.length > 0 && (
-                          <div style={{ minWidth: "200px" }}>
-                            <h4 style={{ fontSize: "12px", fontWeight: "600", color: "#64748B", marginBottom: "8px", marginTop: 0 }}>Key points:</h4>
-                            <ul style={{ margin: 0, paddingLeft: "16px" }}>
-                              {result.key_concepts.map((c, i) => (
-                                <li key={i} style={{ fontSize: "13px", color: theme.text, lineHeight: 1.6, marginBottom: "4px" }}>{c}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* CONCEPTS TAB */}
-                {rightPanelTab === "concepts" && (
-                  <div>
-                    {result?.key_concepts && result.key_concepts.length > 0 && (
-                      <div style={{ marginBottom: "16px" }}>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                          {result.key_concepts.map((c, i) => (
-                            <span key={i} style={{
-                              display: "inline-block", padding: "4px 10px", borderRadius: "6px",
-                              backgroundColor: "#FDE8E8", color: "#C53030",
-                              fontSize: "12px", fontWeight: "500",
-                            }}>
-                              {c}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {!result?.key_concepts?.length && !multiLevelData && !multiLevelLoading && (
-                      <p style={{ fontSize: "13px", color: "#94A3B8", lineHeight: 1.6 }}>
-                        Simplify some text to see key concepts here.
-                      </p>
-                    )}
-                    {inputText.trim() && !multiLevelData && !multiLevelLoading && (
-                      <button onClick={handleMultiLevelSimplify} style={{
-                        padding: "10px 20px", borderRadius: "8px",
-                        backgroundColor: "#7C3AED", color: "white",
-                        border: "none", cursor: "pointer", fontSize: "13px", fontWeight: "600",
-                        marginTop: "8px",
-                      }}>
-                        Generate Multi-Level Versions
-                      </button>
-                    )}
-                    {multiLevelLoading && (
-                      <p style={{ fontSize: "13px", color: "#94A3B8", fontStyle: "italic" }}>Creating multi-level versions...</p>
-                    )}
-                    {multiLevelData && multiLevelData.levels && (
-                      <div style={{ marginTop: "12px" }}>
-                        <div style={{ display: "flex", gap: "4px", marginBottom: "12px" }}>
-                          {multiLevelData.levels.map((lvl) => (
-                            <button key={lvl.level} onClick={() => setActiveSimplifyLevel(lvl.level)} style={{
-                              padding: "6px 12px", borderRadius: "6px", fontSize: "12px", fontWeight: "500",
-                              backgroundColor: activeSimplifyLevel === lvl.level ? "#7C3AED" : (themeIndex === 5 ? "#2A2A3C" : "#F1F5F9"),
-                              color: activeSimplifyLevel === lvl.level ? "white" : "#64748B",
-                              border: "none", cursor: "pointer",
-                            }}>
-                              {lvl.level.charAt(0).toUpperCase() + lvl.level.slice(1)}
-                            </button>
-                          ))}
-                        </div>
-                        {multiLevelData.levels.filter(l => l.level === activeSimplifyLevel).map((lvl) => (
-                          <div key={lvl.level}>
-                            <p style={{ fontSize: "11px", color: "#94A3B8", marginBottom: "8px" }}>
-                              Grade: {lvl.grade} &middot; Score: {lvl.reading_score}
-                            </p>
-                            <p style={{ fontSize: "13px", color: theme.text, lineHeight: 1.7 }}>
-                              {lvl.text}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* ASK TAB */}
-                {rightPanelTab === "ask" && (
-                  <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-                    <div style={{ flex: 1, overflowY: "auto", marginBottom: "8px" }}>
-                      {chatMessages.length === 0 && (
-                        <p style={{ fontSize: "13px", color: "#94A3B8", lineHeight: 1.6 }}>
-                          {inputText.trim() ? "Ask any question about the text." : "Load some text first, then ask questions about it."}
-                        </p>
-                      )}
-                      {chatMessages.map((msg, i) => (
-                        <div key={i} style={{
-                          marginBottom: "8px",
-                          textAlign: msg.role === "user" ? "right" : "left",
-                        }}>
-                          <div style={{
-                            display: "inline-block", maxWidth: "80%",
-                            padding: "8px 12px", borderRadius: "10px",
-                            backgroundColor: msg.role === "user" ? "#4A6FA5" : (themeIndex === 5 ? "#2A2A3C" : "#F1F5F9"),
-                            color: msg.role === "user" ? "white" : theme.text,
-                            fontSize: "13px", lineHeight: 1.5,
-                            textAlign: "left",
-                          }}>
-                            {msg.text}
-                            {msg.source && (
-                              <p style={{ fontSize: "11px", color: msg.role === "user" ? "rgba(255,255,255,0.7)" : "#94A3B8", marginTop: "4px", fontStyle: "italic" }}>
-                                Source: "{msg.source}"
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                      {chatLoading && <p style={{ fontSize: "13px", color: "#94A3B8", fontStyle: "italic" }}>Thinking...</p>}
-                      <div ref={chatEndRef} />
-                    </div>
-                    <div style={{ display: "flex", gap: "8px" }}>
-                      <input
-                        type="text"
-                        value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        onKeyDown={handleChatKeyDown}
-                        placeholder="Type your question..."
-                        disabled={!inputText.trim()}
-                        style={{
-                          flex: 1, padding: "8px 12px", borderRadius: "8px",
-                          border: "1px solid #E2E8F0", fontSize: "13px",
-                          backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#FFFFFF",
-                          color: theme.text, outline: "none",
-                        }}
-                      />
-                      <button onClick={handleAskQuestion} disabled={chatLoading || !chatInput.trim() || !inputText.trim()} style={{
-                        padding: "8px 14px", borderRadius: "8px",
-                        backgroundColor: "#4A6FA5", color: "white",
-                        border: "none", cursor: "pointer", fontSize: "13px",
-                        opacity: (chatLoading || !chatInput.trim() || !inputText.trim()) ? 0.5 : 1,
-                      }}>
-                        Ask
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* QUIZ TAB */}
-                {rightPanelTab === "quiz" && (
-                  <div>
-                    {!quizQuestions.length && !quizLoading && (
-                      <div>
-                        <p style={{ fontSize: "13px", color: "#94A3B8", lineHeight: 1.6, marginBottom: "12px" }}>
-                          Test your understanding with a quiz.
-                        </p>
-                        <button onClick={handleGenerateQuiz} disabled={!inputText.trim() && !result} style={{
-                          padding: "10px 20px", borderRadius: "8px",
-                          backgroundColor: "#D97706", color: "white",
-                          border: "none", cursor: "pointer", fontSize: "13px", fontWeight: "600",
-                          opacity: (!inputText.trim() && !result) ? 0.5 : 1,
-                        }}>
-                          Generate Quiz
-                        </button>
-                      </div>
-                    )}
-                    {quizLoading && <p style={{ fontSize: "13px", color: "#94A3B8", fontStyle: "italic" }}>Creating quiz questions...</p>}
-
-                    {quizQuestions.length > 0 && (
-                      <div style={{ display: "flex", gap: "16px", flexWrap: "wrap" }}>
-                        {quizQuestions.map((q, qi) => (
-                          <div key={qi} style={{ flex: "1 1 300px", marginBottom: "12px" }}>
-                            <p style={{ fontSize: "13px", fontWeight: "600", color: theme.text, marginBottom: "8px" }}>
-                              {qi + 1}. {q.question}
-                            </p>
-                            {q.options.map((opt, oi) => {
-                              const isSelected = quizAnswers[qi] === oi;
-                              const isCorrect = quizSubmitted && oi === q.correct_index;
-                              const isWrong = quizSubmitted && isSelected && oi !== q.correct_index;
-                              return (
-                                <button key={oi} onClick={() => handleQuizAnswer(qi, oi)} style={{
-                                  display: "block", width: "100%", textAlign: "left",
-                                  padding: "6px 10px", borderRadius: "6px", marginBottom: "4px",
-                                  fontSize: "12px", border: "1px solid",
-                                  borderColor: isCorrect ? "#059669" : isWrong ? "#EF4444" : isSelected ? "#4A6FA5" : "#E2E8F0",
-                                  backgroundColor: isCorrect ? "#F0FDF4" : isWrong ? "#FEF2F2" : isSelected ? "#EFF6FF" : "transparent",
-                                  color: theme.text, cursor: quizSubmitted ? "default" : "pointer",
-                                }}>
-                                  {opt}
-                                </button>
-                              );
-                            })}
-                            {quizSubmitted && q.explanation && (
-                              <p style={{ fontSize: "11px", color: "#64748B", marginTop: "4px", fontStyle: "italic", lineHeight: 1.5 }}>
-                                {q.explanation}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                        {!quizSubmitted && (
-                          <button onClick={handleSubmitQuiz} disabled={Object.keys(quizAnswers).length < quizQuestions.length} style={{
-                            padding: "10px 20px", borderRadius: "8px",
-                            backgroundColor: "#059669", color: "white",
-                            border: "none", cursor: "pointer", fontSize: "13px", fontWeight: "600",
-                            opacity: Object.keys(quizAnswers).length < quizQuestions.length ? 0.5 : 1,
-                          }}>
-                            Submit Quiz
-                          </button>
-                        )}
-                        {quizSubmitted && (
-                          <div style={{
-                            padding: "10px 16px", borderRadius: "8px",
-                            backgroundColor: quizScore === quizQuestions.length ? "#F0FDF4" : "#FFF7ED",
-                            display: "flex", alignItems: "center", gap: "12px",
-                          }}>
-                            <span style={{ fontSize: "16px", fontWeight: "700", color: quizScore === quizQuestions.length ? "#059669" : "#D97706" }}>
-                              {quizScore} / {quizQuestions.length}
-                            </span>
-                            <span style={{ fontSize: "12px", color: "#64748B" }}>
-                              {quizScore === quizQuestions.length ? "Perfect!" : "Review above"}
-                            </span>
-                            <button onClick={() => { setQuizQuestions([]); setQuizAnswers({}); setQuizSubmitted(false); setQuizScore(0); handleGenerateQuiz(); }} style={{
-                              padding: "4px 12px", borderRadius: "6px",
-                              backgroundColor: "transparent", color: "#4A6FA5",
-                              border: "1px solid #4A6FA5", cursor: "pointer", fontSize: "12px",
-                            }}>
-                              Retake
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* MIND MAP TAB */}
-                {rightPanelTab === "mindmap" && (
-                  <div>
-                    {!mindMap && !mindMapLoading && (
-                      <div>
-                        <p style={{ fontSize: "13px", color: "#94A3B8", lineHeight: 1.6, marginBottom: "12px" }}>
-                          Visualise how ideas in your text connect.
-                        </p>
-                        <button onClick={handleGenerateMindMap} disabled={!inputText.trim()} style={{
-                          padding: "10px 20px", borderRadius: "8px",
-                          backgroundColor: "#EC4899", color: "white",
-                          border: "none", cursor: "pointer", fontSize: "13px", fontWeight: "600",
-                          opacity: !inputText.trim() ? 0.5 : 1,
-                        }}>
-                          Generate Mind Map
-                        </button>
-                      </div>
-                    )}
-                    {mindMapLoading && <p style={{ fontSize: "13px", color: "#94A3B8", fontStyle: "italic" }}>Generating mind map...</p>}
-
-                    {mindMap && mindMap.nodes && mindMap.nodes.length > 0 && (
-                      <div>
-                        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "8px" }}>
-                          <button onClick={() => setMindMapFullscreen(true)} style={{
-                            padding: "8px 18px", borderRadius: "8px", fontSize: "13px", fontWeight: "600",
-                            backgroundColor: "#4A6FA5", color: "white",
-                            border: "none", cursor: "pointer",
-                            boxShadow: "0 2px 6px rgba(74,111,165,0.3)",
-                          }}>
-                            ⛶ View Full Screen
-                          </button>
-                        </div>
-                        <svg ref={svgRef} viewBox="0 0 900 500" style={{
-                          width: "100%", height: "220px", cursor: dragNode ? "grabbing" : "default",
-                          backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#FAFBFC", borderRadius: "12px",
-                          border: "1px solid #E2E8F0",
-                        }}
-                        onMouseMove={handleSvgMouseMove}
-                        onMouseUp={handleSvgMouseUp}
-                        onMouseLeave={handleSvgMouseUp}
-                        >
-                          {/* Curved edges */}
-                          {mindMap.edges && mindMap.edges.map((edge, i) => {
-                            const fromPos = nodePositions[edge.source || edge.from];
-                            const toPos = nodePositions[edge.target || edge.to];
-                            if (!fromPos || !toPos) return null;
-                            const midX = (fromPos.x + toPos.x) / 2;
-                            const midY = (fromPos.y + toPos.y) / 2;
-                            const dx = toPos.x - fromPos.x;
-                            const dy = toPos.y - fromPos.y;
-                            const cx = midX - dy * 0.15;
-                            const cy = midY + dx * 0.15;
-                            return (
-                              <path key={i}
-                                d={`M ${fromPos.x} ${fromPos.y} Q ${cx} ${cy} ${toPos.x} ${toPos.y}`}
-                                stroke="#4A6FA5" strokeWidth="3" fill="none" strokeLinecap="round"
-                                opacity="0.8" />
-                            );
-                          })}
-                          {/* Nodes as rounded pills */}
-                          {mindMap.nodes.map((node, i) => {
-                            const pos = nodePositions[node.id];
-                            if (!pos) return null;
-                            const groupColor = GROUP_COLORS[node.group % GROUP_COLORS.length];
-                            const isSelected = selectedNode === node.id;
-                            const isCenter = i === 0;
-                            const labelText = node.label.length > 20 ? node.label.substring(0, 20) + "..." : node.label;
-                            const pillW = isCenter ? 160 : Math.max(100, labelText.length * 7.5 + 24);
-                            const pillH = isCenter ? 44 : 34;
-                            return (
-                              <g key={node.id}
-                                onMouseDown={(e) => handleNodeMouseDown(e, node.id)}
-                                onClick={() => setSelectedNode(isSelected ? null : node.id)}
-                                style={{ cursor: "grab" }}
-                              >
-                                {isSelected && (
-                                  <rect x={pos.x - pillW/2 - 3} y={pos.y - pillH/2 - 3} width={pillW + 6} height={pillH + 6}
-                                    rx={pillH/2 + 3} fill="none" stroke="#4A6FA5" strokeWidth="2" opacity="0.4" />
-                                )}
-                                <rect x={pos.x - pillW/2} y={pos.y - pillH/2} width={pillW} height={pillH}
-                                  rx={pillH/2} fill={isCenter ? "#4A6FA5" : groupColor.fill}
-                                  stroke={isSelected ? "#4A6FA5" : (isCenter ? "#3D5F8C" : groupColor.stroke)}
-                                  strokeWidth={isCenter ? 2 : 1.5}
-                                  filter={isCenter ? "url(#centerShadow)" : "none"} />
-                                <text x={pos.x} y={pos.y + (isCenter ? 5 : 4)} textAnchor="middle"
-                                  fontSize={isCenter ? "13" : "11"} fontWeight={isCenter ? "700" : "600"}
-                                  fill={isCenter ? "#FFFFFF" : groupColor.text}
-                                  style={{ pointerEvents: "none", userSelect: "none" }}>
-                                  {labelText}
-                                </text>
-                              </g>
-                            );
-                          })}
-                          <defs>
-                            <filter id="centerShadow" x="-20%" y="-20%" width="140%" height="140%">
-                              <feDropShadow dx="0" dy="2" stdDeviation="4" floodOpacity="0.15" />
-                            </filter>
-                          </defs>
-                        </svg>
-                        {selectedNode && mindMap.nodes.find(n => n.id === selectedNode) && (
-                          <div style={{
-                            marginTop: "10px", padding: "10px 14px", borderRadius: "8px",
-                            backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#F8FAFC",
-                            border: "1px solid #E2E8F0",
-                          }}>
-                            <p style={{ fontWeight: "600", fontSize: "13px", margin: "0 0 4px 0", color: theme.text }}>
-                              {mindMap.nodes.find(n => n.id === selectedNode).label}
-                            </p>
-                            <p style={{ fontSize: "12px", color: "#64748B", margin: 0, lineHeight: 1.5 }}>
-                              {mindMap.nodes.find(n => n.id === selectedNode).description || "No description available."}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {mindMap && (!mindMap.nodes || mindMap.nodes.length === 0) && (
-                      <p style={{ fontSize: "13px", color: "#94A3B8" }}>No mind map data available. Try with more text.</p>
-                    )}
-                  </div>
-                )}
-
-                {/* WORD BANK TAB — shows saved words and their definitions.
-                    Words are added by double-clicking any word in the simplified text.
-                    Each entry shows the word, its definition, and a remove button. */}
-                {rightPanelTab === "wordbank" && (
-                  <div>
-                    <p style={{ fontSize: "12px", color: "#CBD5E1", marginBottom: "8px" }}>
-                      Double-click any word in the text to save it
-                    </p>
-                    {wordBank.length === 0 ? (
-                      <p style={{ fontSize: "13px", color: "#94A3B8" }}>No words saved yet</p>
-                    ) : (
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-                        {wordBank.map((entry, i) => (
-                          <div key={entry.word + i} style={{
-                            backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#F8FAFC",
-                            border: "1px solid #E2E8F0", borderRadius: "8px", padding: "10px 14px",
-                            position: "relative", minWidth: "180px", flex: "1 1 200px", maxWidth: "300px",
-                          }}>
-                            <div style={{ position: "absolute", top: "6px", right: "6px", display: "flex", gap: "4px" }}>
-                              <button onClick={() => speakText(`${entry.word}. ${entry.definition}`)} style={{
-                                background: "none", border: "none", cursor: "pointer",
-                                fontSize: "12px", color: "#94A3B8", padding: "2px",
-                              }}>
-                                🔊
-                              </button>
-                              <button onClick={() => removeFromWordBank(entry.word)} style={{
-                                background: "none", border: "none", cursor: "pointer",
-                                fontSize: "12px", color: "#CBD5E1", padding: "2px",
-                              }}>
-                                ✕
-                              </button>
-                            </div>
-                            <p style={{ fontWeight: "600", fontSize: "14px", margin: "0 0 4px 0", color: theme.text }}>
-                              {entry.word}
-                            </p>
-                            <p style={{
-                              fontSize: "12px", margin: 0, color: "#64748B", lineHeight: 1.5,
-                              fontStyle: entry.definition === "Loading..." ? "italic" : "normal",
-                              opacity: entry.definition === "Loading..." ? 0.5 : 1,
-                            }}>
-                              {entry.definition}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ===== LIBRARY VIEW ===== */}
-      {currentView === "library" && (
-        <div style={{ maxWidth: "800px", margin: "0 auto", padding: "32px 24px" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "24px" }}>
-            <h2 style={{ fontSize: "22px", fontWeight: "700", margin: 0, color: themeIndex === 5 ? "#E0E0E0" : "#0F172A" }}>Library</h2>
-            {sessionHistory.length > 0 && (
-              <button onClick={clearHistory} style={{
-                padding: "8px 16px", borderRadius: "8px",
-                backgroundColor: "#FEF2F2", color: "#EF4444",
-                border: "none", cursor: "pointer", fontSize: "13px", fontWeight: "500",
-              }}>
-                Clear All
-              </button>
-            )}
-          </div>
-
-          {sessionHistory.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "48px 0", color: "#94A3B8" }}>
-              <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#CBD5E1" strokeWidth="1.5" style={{ marginBottom: "16px" }}>
-                <path d="M12 8v4l3 3" />
-                <circle cx="12" cy="12" r="10" />
-              </svg>
-              <p style={{ fontSize: "15px", fontWeight: "500", margin: "0 0 4px 0" }}>No history yet</p>
-              <p style={{ fontSize: "13px", margin: 0 }}>Your simplified texts and uploads will appear here</p>
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-              {sessionHistory.map((entry) => (
-                <button key={entry.id} onClick={() => loadFromHistory(entry)} style={{
-                  display: "flex", justifyContent: "space-between", alignItems: "center",
-                  padding: "16px 20px", borderRadius: "10px",
-                  backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#FFFFFF",
-                  border: "1px solid #E2E8F0",
-                  cursor: "pointer", textAlign: "left", width: "100%",
-                  transition: "box-shadow 0.15s",
-                }}
-                onMouseEnter={(e) => e.currentTarget.style.boxShadow = "0 2px 8px rgba(0,0,0,0.08)"}
-                onMouseLeave={(e) => e.currentTarget.style.boxShadow = "none"}
-                >
-                  <div>
-                    <p style={{ fontWeight: "600", fontSize: "14px", margin: "0 0 4px 0", color: theme.text }}>
-                      {entry.title}
-                    </p>
-                    <p style={{ fontSize: "12px", color: "#94A3B8", margin: 0 }}>
-                      {entry.wordCount} words &middot; {entry.type === "upload" ? "Uploaded" : "Simplified"} &middot; {new Date(entry.timestamp).toLocaleDateString()}
-                    </p>
-                  </div>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94A3B8" strokeWidth="2"><polyline points="9 18 15 12 9 6" /></svg>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ===== SETTINGS VIEW ===== */}
-      {/* Accessibility controls panel with:
-          - Typography: font size, letter spacing, word spacing, line height sliders
-          - OpenDyslexic font toggle
-          - BDA background colour picker (cream, light blue, mint, etc.)
-          - Theme selector (light/dark/pastel backgrounds)
-          - Chunked Reading toggle
-          - Reading Ruler toggle
-          - Reading level dropdown
-          - Lexi Voice Companion toggle
-          - Tutorial replay button
-          - Reset Profile button */}
-      {currentView === "settings" && (
-        <div style={{ maxWidth: "700px", margin: "0 auto", padding: "32px 24px" }}>
-          <h2 style={{ fontSize: "22px", fontWeight: "700", margin: "0 0 24px 0", color: themeIndex === 5 ? "#E0E0E0" : "#0F172A" }}>Settings</h2>
-
-          {/* Accessibility Settings */}
+          {/* BOTTOM: AI Assistant Chat */}
           <div style={{
-            backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#FFFFFF",
-            borderRadius: "12px", padding: "24px",
-            border: "1px solid #E2E8F0", marginBottom: "16px",
-          }}>
-            <h3 style={{ fontSize: "15px", fontWeight: "600", marginTop: 0, marginBottom: "20px", color: theme.text }}>Accessibility</h3>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "20px" }}>
-              <div>
-                <label style={{ fontWeight: "500", display: "block", marginBottom: "8px", fontSize: "13px", color: "#64748B" }}>Font Size: {fontSize}px</label>
-                <input type="range" min="14" max="32" value={fontSize} onChange={(e) => setFontSize(Number(e.target.value))} style={{ width: "100%" }} />
-              </div>
-              <div>
-                <label style={{ fontWeight: "500", display: "block", marginBottom: "8px", fontSize: "13px", color: "#64748B" }}>Letter Spacing: {letterSpacing.toFixed(2)}em</label>
-                <input type="range" min="0" max="0.3" step="0.01" value={letterSpacing} onChange={(e) => setLetterSpacing(Number(e.target.value))} style={{ width: "100%" }} />
-              </div>
-              <div>
-                <label style={{ fontWeight: "500", display: "block", marginBottom: "8px", fontSize: "13px", color: "#64748B" }}>Word Spacing: {wordSpacing.toFixed(2)}em</label>
-                <input type="range" min="0" max="0.5" step="0.02" value={wordSpacing} onChange={(e) => setWordSpacing(Number(e.target.value))} style={{ width: "100%" }} />
-              </div>
-              <div>
-                <label style={{ fontWeight: "500", display: "block", marginBottom: "8px", fontSize: "13px", color: "#64748B" }}>Line Height: {lineHeight.toFixed(1)}</label>
-                <input type="range" min="1.2" max="3" step="0.1" value={lineHeight} onChange={(e) => setLineHeight(Number(e.target.value))} style={{ width: "100%" }} />
-              </div>
-            </div>
-
-            {/* BDA Reading Background Color */}
-            <div style={{ marginTop: "20px" }}>
-              <label style={{ fontWeight: "500", display: "block", marginBottom: "10px", fontSize: "13px", color: "#64748B" }}>
-                Reading Background (BDA Recommended)
-              </label>
-              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                {[
-                  { color: "#FFFFFF", label: "White" },
-                  { color: "#FDF6E3", label: "Cream" },
-                  { color: "#E8F4FD", label: "Light Blue" },
-                  { color: "#FFFDE7", label: "Light Yellow" },
-                  { color: "#F0FFF0", label: "Mint" },
-                  { color: "#FFF0F5", label: "Lavender" },
-                ].map((opt) => (
-                  <button
-                    key={opt.color}
-                    onClick={() => setReadingBgColor(opt.color)}
-                    title={opt.label}
-                    style={{
-                      width: "48px", height: "48px", borderRadius: "10px",
-                      backgroundColor: opt.color,
-                      border: readingBgColor === opt.color ? "3px solid #4A6FA5" : "2px solid #CBD5E1",
-                      cursor: "pointer", position: "relative",
-                      boxShadow: readingBgColor === opt.color ? "0 0 0 2px rgba(74,111,165,0.3)" : "none",
-                      transition: "all 0.15s ease",
-                    }}
-                  >
-                    {readingBgColor === opt.color && (
-                      <span style={{ position: "absolute", top: "50%", left: "50%", transform: "translate(-50%, -50%)", fontSize: "16px", color: "#4A6FA5" }}>✓</span>
-                    )}
-                  </button>
-                ))}
-              </div>
-              <p style={{ fontSize: "11px", color: "#94A3B8", marginTop: "8px", marginBottom: 0 }}>
-                Pastel backgrounds reduce visual stress — British Dyslexia Association
-              </p>
-            </div>
-          </div>
-
-          {/* Theme */}
-          <div style={{
-            backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#FFFFFF",
-            borderRadius: "12px", padding: "24px",
-            border: "1px solid #E2E8F0", marginBottom: "16px",
-          }}>
-            <h3 style={{ fontSize: "15px", fontWeight: "600", marginTop: 0, marginBottom: "16px", color: theme.text }}>Theme</h3>
-            <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
-              {THEMES.map((t, i) => (
-                <button key={t.name} onClick={() => setThemeIndex(i)} style={{
-                  display: "flex", alignItems: "center", gap: "8px",
-                  padding: "10px 16px", borderRadius: "8px",
-                  border: themeIndex === i ? "2px solid #4A6FA5" : "1px solid #E2E8F0",
-                  backgroundColor: t.bg, color: t.text,
-                  cursor: "pointer", fontSize: "13px", fontWeight: themeIndex === i ? "600" : "400",
-                }}>
-                  <div style={{ width: "16px", height: "16px", borderRadius: "50%", backgroundColor: t.bg, border: "2px solid " + t.text }} />
-                  {t.name}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Reading Tools */}
-          <div style={{
-            backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#FFFFFF",
-            borderRadius: "12px", padding: "24px",
-            border: "1px solid #E2E8F0", marginBottom: "16px",
-          }}>
-            <h3 style={{ fontSize: "15px", fontWeight: "600", marginTop: 0, marginBottom: "16px", color: theme.text }}>Reading Tools</h3>
-            <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div>
-                  <p style={{ fontWeight: "500", fontSize: "14px", margin: "0 0 2px 0", color: theme.text }}>Dyslexia Font</p>
-                  <p style={{ fontSize: "12px", color: "#94A3B8", margin: 0 }}>Use OpenDyslexic font for easier reading</p>
-                </div>
-                <button className={`toggle-switch ${useDyslexicFont ? "active" : ""}`} onClick={() => setUseDyslexicFont(!useDyslexicFont)} />
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div>
-                  <p style={{ fontWeight: "500", fontSize: "14px", margin: "0 0 2px 0", color: theme.text }}>Lexi Voice Companion</p>
-                  <p style={{ fontSize: "12px", color: "#94A3B8", margin: 0 }}>AI voice guide that reads and explains</p>
-                </div>
-                <button className={`toggle-switch ${lexiEnabled ? "active" : ""}`} onClick={() => { setLexiEnabled(!lexiEnabled); if (lexiEnabled) lexiStop(); }} />
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div>
-                  <p style={{ fontWeight: "500", fontSize: "14px", margin: "0 0 2px 0", color: theme.text }}>Chunked Reading</p>
-                  <p style={{ fontSize: "12px", color: "#94A3B8", margin: 0 }}>Break text into small, manageable pieces</p>
-                </div>
-                <button className={`toggle-switch ${chunkedMode ? "active" : ""}`} onClick={() => setChunkedMode(!chunkedMode)} />
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div>
-                  <p style={{ fontWeight: "500", fontSize: "14px", margin: "0 0 2px 0", color: theme.text }}>Reading Ruler</p>
-                  <p style={{ fontSize: "12px", color: "#94A3B8", margin: 0 }}>Highlights one line at a time</p>
-                </div>
-                <button className={`toggle-switch ${rulerEnabled ? "active" : ""}`} onClick={() => setRulerEnabled(!rulerEnabled)} />
-              </div>
-            </div>
-          </div>
-
-          {/* Profile & Help */}
-          <div style={{
-            backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#FFFFFF",
-            borderRadius: "12px", padding: "24px",
-            border: "1px solid #E2E8F0",
-          }}>
-            <h3 style={{ fontSize: "15px", fontWeight: "600", marginTop: 0, marginBottom: "16px", color: theme.text }}>Profile & Help</h3>
-            {userProfile && (
-              <p style={{ fontSize: "13px", color: "#64748B", marginBottom: "16px" }}>
-                Signed in as <strong>{userProfile.name}</strong>
-                {userProfile.studyLevel && <span> &middot; {userProfile.studyLevel}</span>}
-                {userProfile.subject && <span> &middot; {userProfile.subject}</span>}
-              </p>
-            )}
-            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-              <button onClick={() => { setShowTutorial(true); setTutorialStep(0); }} style={{
-                padding: "10px 20px", borderRadius: "8px",
-                backgroundColor: themeIndex === 5 ? "#3A3A4C" : "#F1F5F9",
-                color: "#64748B", border: "none", cursor: "pointer", fontSize: "13px", fontWeight: "500",
-              }}>
-                Tutorial
-              </button>
-              <button onClick={handleResetProfile} style={{
-                padding: "10px 20px", borderRadius: "8px",
-                backgroundColor: themeIndex === 5 ? "#3A3A4C" : "#F1F5F9",
-                color: "#64748B", border: "none", cursor: "pointer", fontSize: "13px", fontWeight: "500",
-              }}>
-                Reset Profile
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== BOTTOM TOOLBAR ==================== */}
-      <div style={{
-        position: "fixed", bottom: 0, left: 0, right: 0,
-        height: "52px", borderTop: "1px solid #E2E8F0",
-        backgroundColor: themeIndex === 5 ? "rgba(30,30,46,0.97)" : "rgba(255,255,255,0.97)",
-        backdropFilter: "blur(12px)", WebkitBackdropFilter: "blur(12px)",
-        display: "flex", alignItems: "center", justifyContent: "center",
-        gap: "24px", padding: "0 24px",
-        zIndex: 100,
-      }}>
-        {/* Font Size Controls */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <button onClick={() => setFontSize(Math.max(14, fontSize - 1))} style={{
-            width: "30px", height: "30px", borderRadius: "6px",
-            border: "1px solid #E2E8F0", backgroundColor: "transparent",
-            cursor: "pointer", fontSize: "13px", fontWeight: "600",
-            color: themeIndex === 5 ? "#A0A0B0" : "#64748B",
-            display: "flex", alignItems: "center", justifyContent: "center",
-          }}>
-            A-
-          </button>
-          <span style={{ fontSize: "12px", color: "#94A3B8", minWidth: "32px", textAlign: "center" }}>{fontSize}px</span>
-          <button onClick={() => setFontSize(Math.min(32, fontSize + 1))} style={{
-            width: "30px", height: "30px", borderRadius: "6px",
-            border: "1px solid #E2E8F0", backgroundColor: "transparent",
-            cursor: "pointer", fontSize: "13px", fontWeight: "600",
-            color: themeIndex === 5 ? "#A0A0B0" : "#64748B",
-            display: "flex", alignItems: "center", justifyContent: "center",
-          }}>
-            A+
-          </button>
-        </div>
-
-        {/* Divider */}
-        <div style={{ width: "1px", height: "24px", backgroundColor: "#E2E8F0" }} />
-
-        {/* Line Spacing */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <span style={{ fontSize: "12px", color: "#94A3B8" }}>Line spacing</span>
-          <input type="range" min="1.2" max="3.0" step="0.1" value={lineHeight}
-            onChange={(e) => setLineHeight(Number(e.target.value))}
-            style={{ width: "80px" }}
-          />
-          <span style={{ fontSize: "12px", color: "#64748B", fontWeight: "500", minWidth: "24px" }}>{lineHeight.toFixed(1)}</span>
-        </div>
-
-        {/* Divider */}
-        <div style={{ width: "1px", height: "24px", backgroundColor: "#E2E8F0" }} />
-
-        {/* Theme Dots */}
-        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-          {THEMES.map((t, i) => (
-            <button key={t.name} onClick={() => setThemeIndex(i)} title={t.name} style={{
-              width: "18px", height: "18px", borderRadius: "50%",
-              backgroundColor: t.bg,
-              border: themeIndex === i ? "2px solid #4A6FA5" : "2px solid #CBD5E1",
-              cursor: "pointer", padding: 0,
-              boxShadow: themeIndex === i ? "0 0 0 2px rgba(74,111,165,0.3)" : "none",
-              transition: "all 0.15s",
-            }} />
-          ))}
-        </div>
-
-        {/* Divider */}
-        <div style={{ width: "1px", height: "24px", backgroundColor: "#E2E8F0" }} />
-
-        {/* Dyslexia Font Toggle */}
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <span style={{ fontSize: "12px", color: "#94A3B8", fontWeight: "500" }}>T</span>
-          <span style={{ fontSize: "12px", color: "#94A3B8" }}>Dyslexia font</span>
-          <button className={`toggle-switch ${useDyslexicFont ? "active" : ""}`}
-            onClick={() => setUseDyslexicFont(!useDyslexicFont)}
-            style={{ transform: "scale(0.85)" }}
-          />
-        </div>
-
-        {/* Divider */}
-        <div style={{ width: "1px", height: "24px", backgroundColor: "#E2E8F0" }} />
-
-        {/* Play Button */}
-        <button onClick={() => {
-          if (result?.simplified_text) {
-            handleSpeak();
-          } else if (inputText.trim()) {
-            speakText(inputText.substring(0, 500));
-          }
-        }} style={{
-          display: "flex", alignItems: "center", gap: "6px",
-          padding: "6px 16px", borderRadius: "6px",
-          backgroundColor: speaking ? "#EF4444" : "#4A6FA5",
-          color: "white", border: "none", cursor: "pointer",
-          fontSize: "12px", fontWeight: "500",
-          opacity: (ttsLoading || (!result?.simplified_text && !inputText.trim())) ? 0.5 : 1,
-        }}>
-          {speaking ? (
-            <>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" /><rect x="14" y="4" width="4" height="16" /></svg>
-              Stop
-            </>
-          ) : (
-            <>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3" /></svg>
-              Play
-            </>
-          )}
-        </button>
-      </div>
-
-      {/* FULLSCREEN MIND MAP OVERLAY */}
-      {mindMapFullscreen && mindMap && mindMap.nodes && mindMap.nodes.length > 0 && (
-        <div style={{
-          position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
-          backgroundColor: themeIndex === 5 ? "rgba(0,0,0,0.85)" : "rgba(255,255,255,0.97)",
-          zIndex: 9999, display: "flex", flexDirection: "column",
-        }}>
-          {/* Header */}
-          <div style={{
-            display: "flex", alignItems: "center", justifyContent: "space-between",
-            padding: "16px 24px", borderBottom: "1px solid #E2E8F0",
+            borderTop: "1px solid " + (themeIndex === 5 ? "#2A2A3C" : "#E2E8F0"),
             backgroundColor: themeIndex === 5 ? "#1A1A2E" : "#FFFFFF",
+            maxHeight: "320px", display: "flex", flexDirection: "column",
+            flexShrink: 0,
           }}>
-            <h2 style={{ fontSize: "18px", fontWeight: "700", margin: 0, color: themeIndex === 5 ? "#E0E0E0" : "#0F172A" }}>
-              Mind Map
-            </h2>
-            <button onClick={() => setMindMapFullscreen(false)} style={{
-              padding: "8px 16px", borderRadius: "8px",
-              backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#F1F5F9",
-              color: "#64748B", border: "none", cursor: "pointer", fontSize: "13px", fontWeight: "500",
+            {/* AI Assistant Header */}
+            <div style={{
+              display: "flex", alignItems: "center", justifyContent: "space-between",
+              padding: "10px 20px", borderBottom: "1px solid " + (themeIndex === 5 ? "#2A2A3C" : "#F1F5F9"),
             }}>
-              ✕ Close
-            </button>
-          </div>
-          {/* SVG area */}
-          <div style={{ flex: 1, position: "relative", overflow: "hidden" }}>
-            <svg ref={svgRef} viewBox="0 0 1200 800" style={{
-              width: "100%", height: "100%", cursor: dragNode ? "grabbing" : "default",
-              backgroundColor: themeIndex === 5 ? "#1E1E30" : "#FAFBFC",
-            }}
-            onMouseMove={handleSvgMouseMove}
-            onMouseUp={handleSvgMouseUp}
-            onMouseLeave={handleSvgMouseUp}
-            >
-              {/* Curved edges */}
-              {mindMap.edges && mindMap.edges.map((edge, i) => {
-                const fromPos = nodePositions[edge.source || edge.from];
-                const toPos = nodePositions[edge.target || edge.to];
-                if (!fromPos || !toPos) return null;
-                const midX = (fromPos.x + toPos.x) / 2;
-                const midY = (fromPos.y + toPos.y) / 2;
-                const dx = toPos.x - fromPos.x;
-                const dy = toPos.y - fromPos.y;
-                const cx = midX - dy * 0.2;
-                const cy = midY + dx * 0.2;
-                return (
-                  <path key={i}
-                    d={`M ${fromPos.x} ${fromPos.y} Q ${cx} ${cy} ${toPos.x} ${toPos.y}`}
-                    stroke={themeIndex === 5 ? "#7B93B0" : "#4A6FA5"} strokeWidth="3" fill="none" strokeLinecap="round"
-                    opacity="0.8" />
-                );
-              })}
-              {/* Nodes */}
-              {mindMap.nodes.map((node, i) => {
-                const pos = nodePositions[node.id];
-                if (!pos) return null;
-                const groupColor = GROUP_COLORS[node.group % GROUP_COLORS.length];
-                const isSelected = selectedNode === node.id;
-                const isCenter = i === 0;
-                const labelText = node.label;
-                const pillW = isCenter ? 200 : Math.max(120, labelText.length * 8.5 + 32);
-                const pillH = isCenter ? 52 : 40;
-                return (
-                  <g key={node.id}
-                    onMouseDown={(e) => handleNodeMouseDown(e, node.id)}
-                    onClick={() => setSelectedNode(isSelected ? null : node.id)}
-                    style={{ cursor: "grab" }}
-                  >
-                    {isSelected && (
-                      <rect x={pos.x - pillW/2 - 4} y={pos.y - pillH/2 - 4} width={pillW + 8} height={pillH + 8}
-                        rx={pillH/2 + 4} fill="none" stroke="#4A6FA5" strokeWidth="2.5" opacity="0.4" />
-                    )}
-                    <rect x={pos.x - pillW/2} y={pos.y - pillH/2} width={pillW} height={pillH}
-                      rx={pillH/2} fill={isCenter ? "#4A6FA5" : groupColor.fill}
-                      stroke={isSelected ? "#4A6FA5" : (isCenter ? "#3D5F8C" : groupColor.stroke)}
-                      strokeWidth={isCenter ? 2.5 : 1.5}
-                      filter={isCenter ? "url(#centerShadowFS)" : "none"} />
-                    <text x={pos.x} y={pos.y + (isCenter ? 6 : 5)} textAnchor="middle"
-                      fontSize={isCenter ? "15" : "13"} fontWeight={isCenter ? "700" : "600"}
-                      fill={isCenter ? "#FFFFFF" : groupColor.text}
-                      style={{ pointerEvents: "none", userSelect: "none" }}>
-                      {labelText}
-                    </text>
-                  </g>
-                );
-              })}
-              <defs>
-                <filter id="centerShadowFS" x="-20%" y="-20%" width="140%" height="140%">
-                  <feDropShadow dx="0" dy="3" stdDeviation="6" floodOpacity="0.2" />
-                </filter>
-              </defs>
-            </svg>
-            {/* Selected node detail panel */}
-            {selectedNode && mindMap.nodes.find(n => n.id === selectedNode) && (
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <div style={{
+                  width: "28px", height: "28px", borderRadius: "50%",
+                  background: "linear-gradient(135deg, #4A6FA5, #7C3AED)",
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  fontSize: "14px", color: "white",
+                }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a2 2 0 0 1 2 2c0 .74-.4 1.39-1 1.73V7h1a7 7 0 0 1 7 7h1a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1.27a2 2 0 0 1-3.46 0H6.73a2 2 0 0 1-3.46 0H2a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a7 7 0 0 1 7-7h1V5.73c-.6-.34-1-.99-1-1.73a2 2 0 0 1 2-2z"/><circle cx="7.5" cy="14.5" r="1"/><circle cx="16.5" cy="14.5" r="1"/></svg>
+                </div>
+                <span style={{ fontSize: "13px", fontWeight: "600", color: themeIndex === 5 ? "#E0E0E0" : "#1E293B" }}>
+                  AI Assistant
+                </span>
+                <span style={{ fontSize: "11px", color: "#94A3B8" }}>
+                  Ask me anything about your text
+                </span>
+              </div>
+              {/* Word Bank badge */}
+              {wordBank.length > 0 && (
+                <button onClick={() => setShowWordBankPanel(!showWordBankPanel)} style={{
+                  display: "flex", alignItems: "center", gap: "4px",
+                  padding: "4px 10px", borderRadius: "12px",
+                  backgroundColor: showWordBankPanel ? "#4A6FA5" : (themeIndex === 5 ? "#2A2A3C" : "#F1F5F9"),
+                  color: showWordBankPanel ? "white" : (themeIndex === 5 ? "#A0A0B0" : "#64748B"),
+                  border: "none", cursor: "pointer", fontSize: "11px", fontWeight: "600",
+                  transition: "all 0.2s ease",
+                }}>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                  Words ({wordBank.length})
+                </button>
+              )}
+            </div>
+
+            {/* Word Bank Floating Panel */}
+            {showWordBankPanel && wordBank.length > 0 && (
               <div style={{
-                position: "absolute", bottom: "20px", left: "50%", transform: "translateX(-50%)",
-                padding: "14px 20px", borderRadius: "12px", maxWidth: "500px",
-                backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#FFFFFF",
-                border: "1px solid #E2E8F0",
-                boxShadow: "0 4px 20px rgba(0,0,0,0.1)",
+                padding: "12px 20px", borderBottom: "1px solid " + (themeIndex === 5 ? "#2A2A3C" : "#F1F5F9"),
+                backgroundColor: themeIndex === 5 ? "#22223A" : "#F8FAFC",
+                maxHeight: "120px", overflowY: "auto",
               }}>
-                <p style={{ fontWeight: "700", fontSize: "15px", margin: "0 0 6px 0", color: theme.text }}>
-                  {mindMap.nodes.find(n => n.id === selectedNode).label}
-                </p>
-                <p style={{ fontSize: "13px", color: "#64748B", margin: 0, lineHeight: 1.6 }}>
-                  {mindMap.nodes.find(n => n.id === selectedNode).description || "No description available."}
-                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                  {wordBank.map((entry, i) => (
+                    <div key={entry.word + i} style={{
+                      display: "flex", alignItems: "center", gap: "6px",
+                      padding: "4px 10px", borderRadius: "6px",
+                      backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#FFFFFF",
+                      border: "1px solid " + (themeIndex === 5 ? "#3A3A4C" : "#E2E8F0"),
+                      fontSize: "12px",
+                    }}>
+                      <span style={{ fontWeight: "600", color: theme.text }}>{entry.word}</span>
+                      <span style={{ color: "#94A3B8", fontSize: "11px" }}>
+                        {entry.definition === "Loading..." ? "..." : entry.definition.substring(0, 40) + (entry.definition.length > 40 ? "..." : "")}
+                      </span>
+                      <button onClick={() => lexiSpeak(`${entry.word}. ${entry.definition}`)} style={{
+                        background: "none", border: "none", cursor: "pointer", padding: "0 2px",
+                        fontSize: "11px", color: "#94A3B8",
+                      }}>🔊</button>
+                      <button onClick={() => removeFromWordBank(entry.word)} style={{
+                        background: "none", border: "none", cursor: "pointer", padding: "0 2px",
+                        fontSize: "11px", color: "#CBD5E1",
+                      }}>✕</button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
+
+            {/* Chat Messages */}
+            <div style={{ flex: 1, overflowY: "auto", padding: "12px 20px" }}>
+              {chatMessages.length === 0 && (
+                <div style={{ textAlign: "center", padding: "12px 0" }}>
+                  <p style={{ fontSize: "13px", color: "#94A3B8", lineHeight: 1.6, margin: "0 0 12px 0" }}>
+                    {inputText.trim()
+                      ? "I can help you understand this text. Ask me anything or try a suggestion below."
+                      : "Load some text first, then I can help you understand it."}
+                  </p>
+                  {/* Suggestion chips */}
+                  {inputText.trim() && (
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", justifyContent: "center" }}>
+                      {[
+                        { label: "Summarise this", action: () => handleSummarise() },
+                        { label: "What are the key concepts?", action: () => { setChatInput("What are the key concepts in this text?"); } },
+                        { label: "Explain it simply", action: () => { setChatInput("Explain this text to me in simple terms"); } },
+                        { label: "What's the main idea?", action: () => { setChatInput("What is the main idea of this text?"); } },
+                      ].map((chip) => (
+                        <button key={chip.label} onClick={chip.action} style={{
+                          padding: "6px 14px", borderRadius: "16px",
+                          backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#F1F5F9",
+                          color: themeIndex === 5 ? "#A0A0B0" : "#4A6FA5",
+                          border: "1px solid " + (themeIndex === 5 ? "#3A3A4C" : "#D4E0ED"),
+                          cursor: "pointer", fontSize: "12px", fontWeight: "500",
+                          transition: "all 0.2s ease",
+                        }}
+                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = themeIndex === 5 ? "#3A3A4C" : "#E8F0FE"; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = themeIndex === 5 ? "#2A2A3C" : "#F1F5F9"; }}
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {chatMessages.map((msg, i) => (
+                <div key={i} style={{
+                  marginBottom: "8px",
+                  display: "flex",
+                  justifyContent: msg.role === "user" ? "flex-end" : "flex-start",
+                }}>
+                  {msg.role === "assistant" && (
+                    <div style={{
+                      width: "22px", height: "22px", borderRadius: "50%", marginRight: "8px", marginTop: "2px",
+                      background: "linear-gradient(135deg, #4A6FA5, #7C3AED)",
+                      display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
+                    }}>
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a2 2 0 0 1 2 2c0 .74-.4 1.39-1 1.73V7h1a7 7 0 0 1 7 7h1a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1.27a2 2 0 0 1-3.46 0H6.73a2 2 0 0 1-3.46 0H2a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a7 7 0 0 1 7-7h1V5.73c-.6-.34-1-.99-1-1.73a2 2 0 0 1 2-2z"/></svg>
+                    </div>
+                  )}
+                  <div style={{
+                    display: "inline-block", maxWidth: "80%",
+                    padding: "8px 14px", borderRadius: msg.role === "user" ? "12px 12px 4px 12px" : "12px 12px 12px 4px",
+                    backgroundColor: msg.role === "user" ? "#4A6FA5" : (themeIndex === 5 ? "#2A2A3C" : "#F1F5F9"),
+                    color: msg.role === "user" ? "white" : theme.text,
+                    fontSize: "13px", lineHeight: 1.6,
+                    textAlign: "left",
+                  }}>
+                    {msg.text}
+                    {msg.source && (
+                      <p style={{ fontSize: "11px", color: msg.role === "user" ? "rgba(255,255,255,0.7)" : "#94A3B8", marginTop: "4px", fontStyle: "italic", margin: "4px 0 0 0" }}>
+                        Source: "{msg.source}"
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {chatLoading && (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
+                  <div style={{
+                    width: "22px", height: "22px", borderRadius: "50%",
+                    background: "linear-gradient(135deg, #4A6FA5, #7C3AED)",
+                    display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
+                  }}>
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a2 2 0 0 1 2 2c0 .74-.4 1.39-1 1.73V7h1a7 7 0 0 1 7 7h1a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1.27a2 2 0 0 1-3.46 0H6.73a2 2 0 0 1-3.46 0H2a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a7 7 0 0 1 7-7h1V5.73c-.6-.34-1-.99-1-1.73a2 2 0 0 1 2-2z"/></svg>
+                  </div>
+                  <div style={{
+                    padding: "8px 14px", borderRadius: "12px 12px 12px 4px",
+                    backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#F1F5F9",
+                  }}>
+                    <div style={{ display: "flex", gap: "4px" }}>
+                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", backgroundColor: "#94A3B8", animation: "pulse 1.4s ease-in-out infinite" }} />
+                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", backgroundColor: "#94A3B8", animation: "pulse 1.4s ease-in-out 0.2s infinite" }} />
+                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", backgroundColor: "#94A3B8", animation: "pulse 1.4s ease-in-out 0.4s infinite" }} />
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            {/* Chat Input */}
+            <div style={{
+              display: "flex", gap: "8px", padding: "10px 20px",
+              borderTop: "1px solid " + (themeIndex === 5 ? "#2A2A3C" : "#F1F5F9"),
+            }}>
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={handleChatKeyDown}
+                placeholder={inputText.trim() ? "Ask me anything about this text..." : "Load some text first..."}
+                disabled={!inputText.trim()}
+                style={{
+                  flex: 1, padding: "10px 14px", borderRadius: "10px",
+                  border: "1px solid " + (themeIndex === 5 ? "#3A3A4C" : "#E2E8F0"),
+                  fontSize: "13px",
+                  backgroundColor: themeIndex === 5 ? "#2A2A3C" : "#FFFFFF",
+                  color: theme.text, outline: "none",
+                  transition: "border-color 0.2s",
+                }}
+                onFocus={(e) => { e.target.style.borderColor = "#4A6FA5"; }}
+                onBlur={(e) => { e.target.style.borderColor = themeIndex === 5 ? "#3A3A4C" : "#E2E8F0"; }}
+              />
+              <button onClick={handleAskQuestion} disabled={chatLoading || !chatInput.trim() || !inputText.trim()} style={{
+                padding: "10px 16px", borderRadius: "10px",
+                background: "linear-gradient(135deg, #4A6FA5, #5B7DB8)",
+                color: "white",
+                border: "none", cursor: "pointer", fontSize: "13px", fontWeight: "600",
+                opacity: (chatLoading || !chatInput.trim() || !inputText.trim()) ? 0.5 : 1,
+                transition: "opacity 0.2s",
+                display: "flex", alignItems: "center", gap: "6px",
+              }}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                Send
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* ==================== SENTENCE SIMPLIFICATION POPUP ==================== */}
-      {/* Appears when user clicks a sentence in the original text (left panel).
-          Shows: original sentence vs simplified version, with Flesch-Kincaid
-          readability grades for both. Fixed-position overlay with backdrop. */}
-      {selectedSentence && (
-        <>
-          <div onClick={() => setSelectedSentence(null)} style={{
-            position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
-            backgroundColor: "rgba(0,0,0,0.15)", zIndex: 9998,
-          }} />
-          <div style={{
-            position: "fixed",
-            top: Math.min(sentencePopupPos.top, window.innerHeight - 260),
-            left: Math.max(16, Math.min(sentencePopupPos.left, window.innerWidth - 400)),
-            width: "380px", maxHeight: "240px",
-            backgroundColor: themeIndex === 5 ? "#1E1E2E" : "#FFFFFF",
-            borderRadius: "14px", padding: "18px 20px",
-            boxShadow: "0 12px 40px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.08)",
-            border: `1px solid ${themeIndex === 5 ? "#3A3A4C" : "#E2E8F0"}`,
-            zIndex: 9999, overflowY: "auto",
-            fontFamily: "'Nunito Sans', sans-serif",
-          }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-              <span style={{ fontSize: "12px", fontWeight: "700", color: "#4A6FA5", textTransform: "uppercase", letterSpacing: "0.06em" }}>
-                Sentence Simplification
-              </span>
-              <button onClick={() => setSelectedSentence(null)} style={{
-                background: "none", border: "none", cursor: "pointer", fontSize: "16px",
-                color: "#94A3B8", padding: "2px 6px", borderRadius: "4px",
-              }}>×</button>
-            </div>
-
-            {selectedSentence.loading ? (
-              <div style={{ textAlign: "center", padding: "20px 0", color: "#94A3B8" }}>
-                <div style={{ fontSize: "13px" }}>Simplifying sentence...</div>
-              </div>
-            ) : (
-              <div>
-                <div style={{ fontSize: "13px", color: themeIndex === 5 ? "#A0A0B0" : "#64748B", marginBottom: "10px", lineHeight: 1.5 }}>
-                  <span style={{ fontWeight: "600", color: themeIndex === 5 ? "#C0C0D0" : "#475569" }}>Original: </span>
-                  {selectedSentence.text}
-                </div>
-                <div style={{
-                  fontSize: "14px", color: themeIndex === 5 ? "#E0E0F0" : "#1E293B",
-                  backgroundColor: themeIndex === 5 ? "rgba(74,111,165,0.15)" : "rgba(74,111,165,0.06)",
-                  padding: "12px 14px", borderRadius: "8px", lineHeight: 1.6, marginBottom: "10px",
-                  borderLeft: "3px solid #4A6FA5",
-                }}>
-                  <span style={{ fontWeight: "600" }}>Simplified: </span>
-                  {selectedSentence.simplified}
-                </div>
-                {selectedSentence.scores && (
-                  <div style={{ display: "flex", gap: "16px", fontSize: "11px", color: "#94A3B8" }}>
-                    <span>Original: {selectedSentence.scores.originalGrade}</span>
-                    <span>→</span>
-                    <span style={{ color: "#22C55E" }}>Simplified: {selectedSentence.scores.simplifiedGrade}</span>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </>
+      {currentView === "library" && (
+        <LibraryView
+          sessionHistory={sessionHistory} clearHistory={clearHistory}
+          loadFromHistory={loadFromHistory} theme={theme} themeIndex={themeIndex}
+        />
       )}
+
+      {currentView === "settings" && (
+        <SettingsView
+          fontSize={fontSize} setFontSize={setFontSize}
+          letterSpacing={letterSpacing} setLetterSpacing={setLetterSpacing}
+          wordSpacing={wordSpacing} setWordSpacing={setWordSpacing}
+          lineHeight={lineHeight} setLineHeight={setLineHeight}
+          useDyslexicFont={useDyslexicFont} setUseDyslexicFont={setUseDyslexicFont}
+          readingBgColor={readingBgColor} setReadingBgColor={setReadingBgColor}
+          themeIndex={themeIndex} setThemeIndex={setThemeIndex}
+          theme={theme} THEMES={THEMES}
+          chunkedMode={chunkedMode} setChunkedMode={setChunkedMode}
+          rulerEnabled={rulerEnabled} setRulerEnabled={setRulerEnabled}
+          lexiEnabled={lexiEnabled} setLexiEnabled={setLexiEnabled}
+          lexiStop={lexiStop} userProfile={userProfile}
+          handleResetProfile={handleResetProfile}
+          setShowTutorial={setShowTutorial} setTutorialStep={setTutorialStep}
+        />
+      )}
+
+      {/* ==================== WORD SELECTION TOOLTIP ==================== */}
+      {/* Floating tooltip appears when user selects a word in simplified text.
+          Shows "Add to Word Bank" button for one-click word saving. */}
+      {wordTooltip && (
+        <div
+          className="word-tooltip-popup"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "fixed",
+            left: wordTooltip.x,
+            top: wordTooltip.y,
+            transform: "translate(-50%, -100%)",
+            backgroundColor: themeIndex === 5 ? "#3A3A4C" : "#1E293B",
+            color: "#FFFFFF",
+            padding: "8px 14px",
+            borderRadius: "8px",
+            fontSize: "13px",
+            fontWeight: "500",
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            boxShadow: "0 4px 16px rgba(0,0,0,0.2)",
+            zIndex: 1000,
+            cursor: "pointer",
+            whiteSpace: "nowrap",
+            animation: "fadeIn 0.15s ease",
+          }}
+        >
+          <span
+            onClick={() => handleTooltipAdd(wordTooltip.word)}
+            style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}
+          >
+            <span style={{ fontSize: "15px" }}>📚</span>
+            Add "<strong>{wordTooltip.word}</strong>" to Word Bank
+          </span>
+          <span
+            onClick={() => { setWordTooltip(null); window.getSelection().removeAllRanges(); }}
+            style={{ marginLeft: "4px", cursor: "pointer", opacity: 0.6, fontSize: "14px" }}
+          >✕</span>
+          {/* Tooltip arrow */}
+          <div style={{
+            position: "absolute", bottom: "-6px", left: "50%", transform: "translateX(-50%)",
+            width: 0, height: 0,
+            borderLeft: "6px solid transparent", borderRight: "6px solid transparent",
+            borderTop: `6px solid ${themeIndex === 5 ? "#3A3A4C" : "#1E293B"}`,
+          }} />
+        </div>
+      )}
+
+      {/* ==================== WORD ADDED TOAST ==================== */}
+      {/* Brief toast notification confirming a word was added to the bank */}
+      {wordAddedToast && (
+        <div style={{
+          position: "fixed",
+          bottom: "72px",
+          left: "50%",
+          transform: "translateX(-50%)",
+          backgroundColor: "#059669",
+          color: "#FFFFFF",
+          padding: "10px 20px",
+          borderRadius: "8px",
+          fontSize: "14px",
+          fontWeight: "600",
+          boxShadow: "0 4px 16px rgba(0,0,0,0.15)",
+          zIndex: 1001,
+          animation: "fadeIn 0.2s ease",
+          display: "flex",
+          alignItems: "center",
+          gap: "8px",
+        }}>
+          <span>✓</span> {wordAddedToast}
+        </div>
+      )}
+
+      <BottomToolbar
+        fontSize={fontSize} setFontSize={setFontSize}
+        lineHeight={lineHeight} setLineHeight={setLineHeight}
+        useDyslexicFont={useDyslexicFont} setUseDyslexicFont={setUseDyslexicFont}
+        THEMES={THEMES} themeIndex={themeIndex} setThemeIndex={setThemeIndex}
+        speaking={speaking} ttsLoading={ttsLoading}
+        result={result} inputText={inputText}
+        handleSpeak={handleSpeak} speakText={speakText}
+      />
+
+      <QuizOverlay
+        showQuizOverlay={showQuizOverlay} setShowQuizOverlay={setShowQuizOverlay}
+        quizQuestions={quizQuestions} quizAnswers={quizAnswers} quizSubmitted={quizSubmitted}
+        quizScore={quizScore} quizLoading={quizLoading}
+        handleQuizAnswer={handleQuizAnswer} handleSubmitQuiz={handleSubmitQuiz}
+        handleGenerateQuiz={handleGenerateQuiz}
+        setQuizQuestions={setQuizQuestions} setQuizAnswers={setQuizAnswers}
+        setQuizSubmitted={setQuizSubmitted} setQuizScore={setQuizScore}
+        theme={theme} themeIndex={themeIndex}
+      />
+
+      <MindMapView
+        mindMapFullscreen={mindMapFullscreen} setMindMapFullscreen={setMindMapFullscreen}
+        mindMap={mindMap} mindMapLoading={mindMapLoading}
+        nodePositions={nodePositions} selectedNode={selectedNode} setSelectedNode={setSelectedNode}
+        dragNode={dragNode} svgRef={svgRef}
+        handleSvgMouseMove={handleSvgMouseMove} handleSvgMouseUp={handleSvgMouseUp}
+        handleNodeMouseDown={handleNodeMouseDown} theme={theme} themeIndex={themeIndex}
+      />
+
+      <SentencePopup
+        selectedSentence={selectedSentence} setSelectedSentence={setSelectedSentence}
+        sentencePopupPos={sentencePopupPos} theme={theme} themeIndex={themeIndex}
+      />
 
       </>)}
     </div>

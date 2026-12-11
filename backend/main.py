@@ -1,24 +1,4 @@
-"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  LexiRead — Backend API Server (FastAPI)                                   ║
-║                                                                            ║
-║  This file runs the backend server for LexiRead, a dyslexia reading        ║
-║  assistant. It provides API endpoints that the React frontend calls to:    ║
-║                                                                            ║
-║    • Simplify text to different reading levels (using AI)                   ║
-║    • Generate mind maps, quizzes, and summaries                            ║
-║    • Define words for the Word Bank                                        ║
-║    • Answer questions about uploaded documents                             ║
-║    • Upload and extract text from PDF, DOCX, and TXT files                 ║
-║    • Simplify individual sentences on click                                ║
-║                                                                            ║
-║  HOW TO RUN:                                                               ║
-║    cd backend                                                              ║
-║    python3 -m uvicorn main:app --reload --port 8000                        ║
-║                                                                            ║
-║  The frontend (React) runs on port 3000 and sends requests here on 8000.   ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-"""
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # IMPORTS — Libraries this server depends on
@@ -171,6 +151,22 @@ def init_db():
             simplified_grade TEXT,                 -- Readability grade of simplified
             entry_json TEXT,                       -- Full frontend history entry as JSON (for restoring Library)
             timestamp TEXT NOT NULL,               -- When the session happened
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        )
+    """)
+
+    # Reading sessions table — tracks individual reading sessions for analytics
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS reading_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            timestamp TEXT NOT NULL,              -- When the session started (ISO format)
+            duration_seconds INTEGER DEFAULT 0,   -- Time spent reading (seconds)
+            text_length INTEGER DEFAULT 0,        -- Character count of the text
+            words_added INTEGER DEFAULT 0,        -- Words added to word bank during session
+            original_grade REAL,                  -- Flesch-Kincaid grade of original text
+            simplified_grade REAL,                -- Flesch-Kincaid grade of simplified text
+            readability_improvement REAL,         -- Difference (original - simplified)
             FOREIGN KEY (user_id) REFERENCES users(id)
         )
     """)
@@ -362,6 +358,14 @@ class SettingsSaveRequest(BaseModel):
 class SessionSaveRequest(BaseModel):
     """POST /user/history — Save a simplification session"""
     entry_json: dict             # Full frontend history entry as JSON
+
+class ReadingSessionRequest(BaseModel):
+    """POST /api/reading-session — Log a reading session for analytics"""
+    duration_seconds: int = 0        # Time the user spent reading
+    text_length: int = 0             # Character count of text
+    words_added: int = 0             # Words added to word bank during session
+    original_grade: Optional[float] = None   # Flesch-Kincaid grade of original
+    simplified_grade: Optional[float] = None # Flesch-Kincaid grade of simplified
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -717,7 +721,7 @@ MODELS = [
     "google/gemma-4-26b-a4b-it:free",       # Fallback #1 — Google Gemma 4 (26 billion, mixture-of-experts)
     "nvidia/nemotron-3.5-lightning:free",    # Fallback #2 — Nvidia Nemotron 3.5
 ]
-MAX_SECONDS = 18   # Hard time limit — no single AI call can take longer than 18 seconds
+MAX_SECONDS = 120   # Time limit per AI call (2 minutes)
 HEDGE_DELAY = 5    # If a model hasn't answered after 5 seconds, start the next one too
 
 
@@ -836,7 +840,7 @@ def call_llm(prompt, max_tokens=4000, max_seconds=MAX_SECONDS):
     Args:
         prompt (str):       The text prompt to send to the AI
         max_tokens (int):   Maximum response length (default 4000)
-        max_seconds (float): Hard time limit (default 18 seconds)
+        max_seconds (float): Hard time limit (default 120 seconds)
 
     Returns:
         str or None: The AI's text response, or None if all models failed
@@ -1296,21 +1300,29 @@ async def ask_question(request: AskRequest):
     # Free models have small context windows, so we can't send the entire document.
     context = doc_text[:3000]
 
-    prompt = f"""You are a reading assistant for students with dyslexia.
-Answer the student's question based ONLY on the document text provided below.
-Use simple, clear language. Keep your answer short (2-4 sentences).
+    prompt = f"""You are Lexi, a friendly and helpful AI reading assistant for students with dyslexia.
+You help students understand the document they are reading.
 
-IMPORTANT:
-- Only use information from the document. Do not make up information.
-- After your answer, write "Source:" followed by the exact sentence or phrase from the document that supports your answer.
-- If the document does not contain the answer, say "I couldn't find the answer to that in this document."
+Your personality:
+- Warm, encouraging, and patient
+- Use simple, clear language appropriate for someone who finds reading challenging
+- Keep answers concise but helpful (2-5 sentences)
+- Be conversational — acknowledge questions warmly
+
+Rules:
+- Answer questions using the document text below as your primary source.
+- After factual answers, write "Source:" followed by the relevant sentence from the document.
+- If the message is conversational (like "hi", "thanks", "sure", "ok", "hello", "im ready"), respond naturally and kindly. Do NOT say you couldn't find an answer. Just be friendly and offer to help with the text.
+- If the question asks about something not in the document but is general knowledge related to the topic, give a brief helpful answer and note it is general knowledge.
+- Only say you cannot help if the question is completely unrelated to the document topic AND is not conversational.
+- You can suggest features: "Would you like me to summarise this?", "I can create a quiz to test your understanding!", "Want me to create a mind map of the key ideas?"
 
 Document:
 {context}
 
-Student's question: {request.question}
+Student's message: {request.question}
 
-Answer:"""
+Response:"""
 
     result = await asyncio.to_thread(call_llm, prompt)
     if not result:
@@ -1829,6 +1841,136 @@ Simplified:"""
         original_grade=original_grade,
         simplified_grade=get_grade_label(simplified_score),
     )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ENDPOINT: /api/reading-session — Log a Reading Session
+# ══════════════════════════════════════════════════════════════════════════════
+# Called by the frontend when a user finishes a reading session. Stores
+# duration, text length, readability grades, and word bank activity for
+# the Reading Analytics dashboard.
+
+@app.post("/api/reading-session")
+async def save_reading_session(req: ReadingSessionRequest, user: dict = Depends(get_current_user)):
+    """POST /api/reading-session — Save a reading session to the analytics database."""
+    improvement = None
+    if req.original_grade is not None and req.simplified_grade is not None:
+        improvement = round(req.original_grade - req.simplified_grade, 1)
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        """INSERT INTO reading_sessions
+           (user_id, timestamp, duration_seconds, text_length, words_added,
+            original_grade, simplified_grade, readability_improvement)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            user["user_id"],
+            datetime.utcnow().isoformat(),
+            req.duration_seconds,
+            req.text_length,
+            req.words_added,
+            req.original_grade,
+            req.simplified_grade,
+            improvement,
+        )
+    )
+    conn.commit()
+    conn.close()
+    return {"status": "saved"}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ENDPOINT: /api/reading-stats — Aggregated Reading Analytics
+# ══════════════════════════════════════════════════════════════════════════════
+# Returns aggregated stats for the Reading Analytics dashboard: total sessions,
+# reading time, vocabulary growth, readability improvements, and streak data.
+
+@app.get("/api/reading-stats")
+async def get_reading_stats(user: dict = Depends(get_current_user)):
+    """GET /api/reading-stats — Get aggregated reading analytics for the dashboard."""
+    conn = get_db()
+    cursor = conn.cursor()
+
+    # Total sessions and time
+    cursor.execute(
+        "SELECT COUNT(*), COALESCE(SUM(duration_seconds), 0), COALESCE(AVG(readability_improvement), 0) FROM reading_sessions WHERE user_id = ?",
+        (user["user_id"],)
+    )
+    row = cursor.fetchone()
+    total_sessions = row[0]
+    total_time_seconds = row[1]
+    avg_improvement = round(row[2], 1)
+
+    # Word bank size
+    cursor.execute("SELECT COUNT(*) FROM word_bank WHERE user_id = ?", (user["user_id"],))
+    total_words = cursor.fetchone()[0]
+
+    # Words by day (last 30 days) for vocabulary growth chart
+    cursor.execute(
+        """SELECT DATE(timestamp) as day, COUNT(*) as cnt
+           FROM word_bank WHERE user_id = ?
+           GROUP BY DATE(timestamp) ORDER BY day DESC LIMIT 30""",
+        (user["user_id"],)
+    )
+    vocab_by_day = [{"date": r[0], "count": r[1]} for r in cursor.fetchall()]
+    vocab_by_day.reverse()
+
+    # Sessions by day (last 30 days) for activity chart
+    cursor.execute(
+        """SELECT DATE(timestamp) as day, COUNT(*) as cnt, COALESCE(SUM(duration_seconds), 0) as total_time
+           FROM reading_sessions WHERE user_id = ?
+           GROUP BY DATE(timestamp) ORDER BY day DESC LIMIT 30""",
+        (user["user_id"],)
+    )
+    sessions_by_day = [{"date": r[0], "sessions": r[1], "time": r[2]} for r in cursor.fetchall()]
+    sessions_by_day.reverse()
+
+    # Reading streak — count consecutive days with at least 1 session
+    cursor.execute(
+        "SELECT DISTINCT DATE(timestamp) as day FROM reading_sessions WHERE user_id = ? ORDER BY day DESC",
+        (user["user_id"],)
+    )
+    days = [r[0] for r in cursor.fetchall()]
+    streak = 0
+    if days:
+        from datetime import date
+        today = date.today().isoformat()
+        # Start streak count from today or yesterday
+        check_date = date.today()
+        for d in days:
+            if d == check_date.isoformat():
+                streak += 1
+                check_date -= timedelta(days=1)
+            elif d == (check_date).isoformat():
+                continue
+            else:
+                break
+
+    # Recent readability improvements
+    cursor.execute(
+        """SELECT original_grade, simplified_grade, readability_improvement, timestamp
+           FROM reading_sessions WHERE user_id = ? AND readability_improvement IS NOT NULL
+           ORDER BY timestamp DESC LIMIT 10""",
+        (user["user_id"],)
+    )
+    recent_improvements = [
+        {"original": r[0], "simplified": r[1], "improvement": r[2], "date": r[3]}
+        for r in cursor.fetchall()
+    ]
+    recent_improvements.reverse()
+
+    conn.close()
+
+    return {
+        "total_sessions": total_sessions,
+        "total_time_seconds": total_time_seconds,
+        "total_words_learned": total_words,
+        "avg_readability_improvement": avg_improvement,
+        "reading_streak": streak,
+        "vocab_by_day": vocab_by_day,
+        "sessions_by_day": sessions_by_day,
+        "recent_improvements": recent_improvements,
+    }
 
 
 # ══════════════════════════════════════════════════════════════════════════════
